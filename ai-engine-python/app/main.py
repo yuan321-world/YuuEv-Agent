@@ -1,0 +1,47 @@
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
+import httpx
+from fastapi import FastAPI
+
+from app.core.config import get_settings
+from app.routers.chat import router as chat_router
+from app.routers.health import router as health_router
+from app.routers.models import router as models_router
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    timeout = httpx.Timeout(settings.http_timeout_seconds)
+    app.state.http_client = httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        trust_env=True,
+    )
+    app.state.direct_http_client = httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        trust_env=False,
+    )
+    try:
+        yield
+    finally:
+        await app.state.http_client.aclose()
+        await app.state.direct_http_client.aclose()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        lifespan=lifespan,
+    )
+    app.include_router(health_router)
+    app.include_router(models_router)
+    app.include_router(chat_router)
+    return app
+
+
+app = create_app()

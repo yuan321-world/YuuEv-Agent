@@ -73,6 +73,7 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 | `GET /api/user/api-providers` ｜ `POST /api/user/api-providers` | 登录 | 查询已保存 API 源（Key 脱敏展示）；新增或更新加密保存 |
 | `PUT /api/user/api-providers/{id}/activate` ｜ `DELETE /{id}` | 登录 | 切换激活服务商 / 删除服务商 |
 | `POST /api/user/api-providers/discover-models` | **公开/登录** | 传入 `baseUrl` + `apiKey`（或已保存 `providerId`），自动调用 `/v1/models` 并返回带 `[推理/视觉/生图]` 能力标签的模型列表（支持游客临时体验） |
+| `GET /api/user/api-providers/defaults` | **公开** | 查询后端 `.env` 已启用的内置免费模型列表（智谱 BigModel / 硅基流动 SiliconFlow），仅返回模型元信息与能力标签，不下发任何 API Key |
 
 ### 2.3 极简对话（`/api/chat`）
 | Method & Path | 权限 | 说明 |
@@ -114,7 +115,8 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 | Method & Path | 模式 | 核心入参 → 核心出参 |
 | :--- | :---: | :--- |
 | `POST /internal/v1/models/discover` | JSON | 入参：`base_url`, `api_key` → 出参：`models: [{id, caps, supports_reasoning, supports_vision, supports_image}]` |
-| `POST /internal/v1/chat/stream` | **SSE** | 入参：`request_id`, `provider_cfg`, `model_id`, `reasoning_effort`, `messages[]`, `preference_text`, `enabled_plugins[]`, `active_skills[]`, `enable_web_search`, `enable_image_gen`, `attachments[]` → 出参：`cot / token / sources / image / done` 事件流 |
+| `POST /internal/v1/chat/stream` | **SSE** | 入参：`request_id`, `provider_cfg`, `model_id`, `reasoning_effort`, `messages[]`, `preference_text`, `enabled_plugins[]`, `active_skills[]`, `enable_web_search`, `enable_image_gen`, `attachments[]` → 出参：`status / cot / token / sources / image / done` 事件流 |
+| `POST /internal/v1/chat/stop/{request_id}` | JSON | 立即触发指定 `request_id` 的异步中止信号，终止下游 LLM 流式连接 |
 | `POST /internal/v1/map/explore/stream` | **SSE** | 入参：`provider_cfg`, `model_id`, `poi_detail`(Java 已查好的高德数据), `weather`, `nearby_pois[]`, `preference_text` → 出参：流式收集进度 + 结构化 `place_card` JSON（推荐理由/必点/避坑/顺路推荐/来源） |
 | `POST /internal/v1/map/plan-route` | JSON | 入参：`provider_cfg`, `model_id`, `city_code`, `travel_date`, `places[]`(含营业时间与两两高德真实通勤矩阵), `preference_text` → 出参：经校验/反思通过的 `ordered_poi_ids`, `schedule[]`, `retry_count`, `constraint_report` |
 | `POST /internal/v1/images/generate` | JSON | 入参：`provider_cfg`, `model_id`, `prompt`, `aspect_ratio` → 出参：`image_base64` 或临时下载 URL、耗时与修订提示词 |
