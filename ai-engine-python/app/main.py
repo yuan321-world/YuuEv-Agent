@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from app.core.config import get_settings
 from app.routers.chat import router as chat_router
 from app.routers.health import router as health_router
+from app.routers.map import router as map_router
 from app.routers.models import router as models_router
 
 
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(models_router)
     app.include_router(chat_router)
+    app.include_router(map_router)
     return app
 
 

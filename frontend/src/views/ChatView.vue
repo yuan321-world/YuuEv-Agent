@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchSystemHealth } from '@/api/health'
+import CodePreviewDrawer from '@/components/chat/CodePreviewDrawer.vue'
 import ReasoningEffortControl from '@/components/chat/ReasoningEffortControl.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore, type UiChatMessage } from '@/stores/chat'
 import { useProviderStore } from '@/stores/provider'
 import type { HealthVO } from '@/types/api'
+import {
+  buildArtifactFromCodeBlock,
+  extractLatestRunnableArtifact,
+  type CodePreviewArtifact,
+  type RunnableCodeKind,
+} from '@/utils/codePreview'
 import { renderSafeMarkdown } from '@/utils/markdown'
 
 interface SpeechRecognitionAlternativeLike {
@@ -49,6 +56,8 @@ const copiedMsgKey = ref<string | null>(null)
 const editingMsgKey = ref<string | null>(null)
 const editDraftText = ref('')
 const lightboxImage = ref<{ src: string; name: string } | null>(null)
+const activePreview = ref<CodePreviewArtifact | null>(null)
+const previewWidthPx = ref(520)
 const messagesContainerRef = ref<HTMLElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const autoScrollPinned = ref(true)
@@ -330,8 +339,32 @@ const copyMarkdown = async (msg: UiChatMessage): Promise<void> => {
   }
 }
 
-const handleMarkdownClick = async (event: MouseEvent): Promise<void> => {
+const handleMarkdownClick = async (
+  event: MouseEvent,
+  msg: UiChatMessage
+): Promise<void> => {
   const target = event.target as HTMLElement | null
+
+  const previewBtn = target?.closest('[data-preview-code]') as HTMLButtonElement | null
+  if (previewBtn) {
+    const codeBlockEl = previewBtn.closest('.code-block')
+    const rawCode = codeBlockEl?.querySelector('pre code')?.textContent ?? ''
+    if (!rawCode.trim()) return
+    const langAttr: RunnableCodeKind =
+      previewBtn.getAttribute('data-preview-lang') === 'svg' ? 'svg' : 'html'
+    const container = previewBtn.closest('.markdown-body')
+    const allBlocks = container ? Array.from(container.querySelectorAll('.code-block')) : []
+    const blockIndex = codeBlockEl ? Math.max(0, allBlocks.indexOf(codeBlockEl)) : 0
+    activePreview.value = buildArtifactFromCodeBlock({
+      rawCode,
+      language: langAttr,
+      messageMarkdown: msg.content,
+      messageKey: msg.key,
+      blockIndex,
+    })
+    return
+  }
+
   const btn = target?.closest('[data-copy-code]') as HTMLButtonElement | null
   if (!btn) return
   const codeEl = btn.closest('.code-block')?.querySelector('pre code')
@@ -349,6 +382,26 @@ const handleMarkdownClick = async (event: MouseEvent): Promise<void> => {
       btn.textContent = '复制代码'
     }, 1800)
   }
+}
+
+const handlePreviewCodeEdit = (nextCode: string): void => {
+  if (!activePreview.value) return
+  activePreview.value = {
+    ...activePreview.value,
+    code: nextCode,
+  }
+}
+
+const handleFixPreviewErrors = async (errors: string[], currentCode: string): Promise<void> => {
+  if (!activePreview.value || errors.length === 0) return
+  const errorLines = errors.slice(0, 5).map((e, i) => `${i + 1}. ${e}`).join('\n')
+  const langLabel = activePreview.value.language.toUpperCase()
+  const prompt =
+    `刚才运行的 ${langLabel} 代码在沙盒中出现以下报错，请直接修复并输出完整可运行的单文件 ${langLabel} 代码：\n` +
+    `${errorLines}\n\n` +
+    `（当前代码约 ${currentCode.length} 字符，请确保修复后所有交互功能正常。）`
+  autoScrollPinned.value = true
+  await chatStore.sendMessage(prompt)
 }
 
 const beginEditUserMessage = (msg: UiChatMessage): void => {
@@ -472,8 +525,24 @@ watch(
 watch(
   () => chatStore.activeSessionId,
   () => {
+    activePreview.value = null
     autoScrollPinned.value = true
     void scrollToBottom(true, false)
+  }
+)
+
+watch(
+  () => chatStore.streaming,
+  (isStreaming, wasStreaming) => {
+    if (wasStreaming && !isStreaming && activePreview.value) {
+      const last = chatStore.messages[chatStore.messages.length - 1]
+      if (last && last.role === 'assistant' && last.key !== activePreview.value.messageKey) {
+        const updated = extractLatestRunnableArtifact(last.content, last.key)
+        if (updated) {
+          activePreview.value = updated
+        }
+      }
+    }
   }
 )
 
@@ -494,7 +563,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto flex h-full max-w-3xl flex-col px-4 pb-6 pt-2 sm:px-6">
+  <div class="flex h-full w-full overflow-hidden">
+    <div class="h-full min-w-0 flex-1">
+      <div class="mx-auto flex h-full max-w-3xl flex-col px-4 pb-6 pt-2 sm:px-6">
     <!-- Conversation Stream OR Welcome Empty State -->
     <div class="relative min-h-0 flex-1">
       <div
@@ -713,8 +784,8 @@ onUnmounted(() => {
               <div
                 v-if="msg.content"
                 class="markdown-body text-sm text-neutral-900 dark:text-neutral-100"
-                @click="handleMarkdownClick"
-                v-html="renderSafeMarkdown(msg.content)"
+                @click="handleMarkdownClick($event, msg)"
+                v-html="renderSafeMarkdown(msg.content, { enableCodePreview: true })"
               />
 
               <!-- Error or Stopped Badges -->
@@ -1259,5 +1330,19 @@ onUnmounted(() => {
         </div>
       </Transition>
     </Teleport>
+      </div>
+    </div>
+
+    <!-- Sandboxed Live Code Preview Side Drawer (Artifacts / Canvas Style) -->
+    <CodePreviewDrawer
+      v-if="activePreview"
+      :artifact="activePreview"
+      :width-px="previewWidthPx"
+      :streaming="chatStore.streaming"
+      @update:width-px="previewWidthPx = $event"
+      @update:code="handlePreviewCodeEdit"
+      @fix-errors="handleFixPreviewErrors"
+      @close="activePreview = null"
+    />
   </div>
 </template>

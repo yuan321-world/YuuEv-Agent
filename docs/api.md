@@ -44,6 +44,9 @@ data: [{"label":"高德 POI","url":""},{"label":"实时天气","url":""}]
 event: image
 data: {"imageId":18,"url":"/api/images/18/file","model":"FLUX.1-schnell","ratio":"16:9"}
 
+event: place_card
+data: {"poiId":"B025003QZU","recommendReasons":["千年古刹，高德评分4.8"],"mustItems":["大悲殿","素面馆"],"pitfalls":["节假日需提前预约"],"tips":["建议上午前往"],"nearbyPairs":[{"poiId":"...","name":"..."}],"sources":[{"label":"高德 POI","url":""}]}
+
 event: done
 data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 ```
@@ -88,12 +91,14 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 ### 2.4 地图探索与行程规划 Agent（`/api/map`）
 | Method & Path | 权限 | 说明 |
 | :--- | :---: | :--- |
-| `GET /api/map/places?city=nanjing&type=all&q=` | **游客/登录** | 拉取城市热门景点与好吃餐厅标点列表及实时天气（经 Java Redis 缓存高德 POI） |
-| `POST /api/map/places/{poiId}/explore` (`text/event-stream`) | **游客/登录** | 点击标点触发 Map Agent 主动并行收集：高德详情 + 天气 + 多源口碑，流式输出结构化推荐/必点/避坑与顺路搭配 |
-| `POST /api/map/places/{poiId}/ask` (`text/event-stream`) | **游客/登录** | 在地图右侧针对当前景点/餐厅多轮追问 |
-| `GET /api/map/saved-places` ｜ `POST /api/map/saved-places` ｜ `DELETE /{poiId}` | 登录 | 查询/收藏/取消收藏地点（收藏后可用于串游） |
-| `POST /api/map/itineraries/plan` | 登录 | 提交已勾选的 2+ 个 `poiIds` 与日期/预算偏好，执行高德真实路径 + Java 硬约束校验反思循环，返回串联路线与折线坐标 |
-| `GET /api/map/itineraries` ｜ `GET /api/map/itineraries/{id}/export` | 登录 | 查看历史串联行程；导出为 Markdown 行程单 |
+| `GET /api/map/cities?q=` | **公开** | 不传 `q` 时返回 10 座热门城市；传 `q` 时调用高德行政区划检索全国任意地级市/区县（Redis 24h 列表缓存 + 按 `adcode` 7 天索引缓存，并内置 QPS 限频退避重试） |
+| `GET /api/map/places?city=nanjing&type=all&q=` | **游客/登录** | 拉取任意城市（支持热门编码 / 全国 `adcode` / 中文城市名）热门景点与好吃餐厅标点列表及实时天气（经 Java Redis 缓存高德 POI；登录态附带 `saved` 收藏标记） |
+| `GET /api/map/places/{poiId}?city=nanjing` | **游客/登录** | 按 POI ID 查询单个地点的高德详情与当前用户收藏状态 |
+| `POST /api/map/places/{poiId}/explore` (`text/event-stream`) | **游客/登录** | 点击标点触发 Map Agent 主动并行收集：高德详情 + 天气 + 周边 POI + 多源口碑，流式输出进度、正文与结构化 `place_card`（推荐理由/必看必点/避坑提醒/实用贴士/顺路搭配） |
+| `POST /api/map/places/{poiId}/ask` (`text/event-stream`) | **游客/登录** | 在地图右侧针对当前景点/餐厅携带历史与已生成卡片上下文进行多轮流式追问 |
+| `GET /api/map/saved-places?city=` ｜ `POST /api/map/saved-places` ｜ `DELETE /api/map/saved-places/{poiId}` | 登录 | 查询/收藏（幂等 upsert 含 `ai_summary_json`）/取消收藏地点（严格 `user_id` 隔离，收藏后可用于串游） |
+| `POST /api/map/itineraries/plan` | 登录 | 提交已勾选的 2~8 个 `poiIds` 与出行日期/出发时间/预算上限，执行高德真实路径矩阵 + Java 确定性硬约束校验（闭馆日含跨周/营业时段/预算/通勤/绕路）与 Python 反思重排（最多 2 轮），持久化至 `map_itinerary` 并返回折线坐标与时间表 |
+| `GET /api/map/itineraries` ｜ `DELETE /api/map/itineraries/{id}` ｜ `GET /api/map/itineraries/{id}/export` | 登录 | 查看/删除当前用户的历史串联行程；导出标准化 Markdown 行程单（`{filename, markdown}`） |
 
 ### 2.5 图片画室（`/api/images`）
 | Method & Path | 权限 | 说明 |
@@ -117,8 +122,9 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 | `POST /internal/v1/models/discover` | JSON | 入参：`base_url`, `api_key` → 出参：`models: [{id, caps, supports_reasoning, supports_vision, supports_image}]` |
 | `POST /internal/v1/chat/stream` | **SSE** | 入参：`request_id`, `provider_cfg`, `model_id`, `reasoning_effort`, `messages[]`, `preference_text`, `enabled_plugins[]`, `active_skills[]`, `enable_web_search`, `enable_image_gen`, `attachments[]` → 出参：`status / cot / token / sources / image / done` 事件流 |
 | `POST /internal/v1/chat/stop/{request_id}` | JSON | 立即触发指定 `request_id` 的异步中止信号，终止下游 LLM 流式连接 |
-| `POST /internal/v1/map/explore/stream` | **SSE** | 入参：`provider_cfg`, `model_id`, `poi_detail`(Java 已查好的高德数据), `weather`, `nearby_pois[]`, `preference_text` → 出参：流式收集进度 + 结构化 `place_card` JSON（推荐理由/必点/避坑/顺路推荐/来源） |
-| `POST /internal/v1/map/plan-route` | JSON | 入参：`provider_cfg`, `model_id`, `city_code`, `travel_date`, `places[]`(含营业时间与两两高德真实通勤矩阵), `preference_text` → 出参：经校验/反思通过的 `ordered_poi_ids`, `schedule[]`, `retry_count`, `constraint_report` |
+| `POST /internal/v1/map/explore/stream` | **SSE** | 入参：`provider_cfg`, `model_id`, `place`(Java 已查好的高德数据), `weather`, `nearby_pois[]`, `preference_text` → 出参：`status / sources / token / place_card / done` 事件流（含推荐理由/必点/避坑/贴士/顺路推荐/来源） |
+| `POST /internal/v1/map/ask/stream` | **SSE** | 入参：`provider_cfg`, `model_id`, `place`, `weather`, `nearby_pois[]`, `ai_summary`, `question`, `history[]`, `preference_text` → 出参：`status / token / done` 流式地点追问回答 |
+| `POST /internal/v1/map/plan-route` | JSON | 入参：`provider_cfg`, `model_id`, `city_code`, `travel_date`, `weekday_label`, `start_time`, `max_budget_rmb`, `places[]`(含营业时间与当日闭馆预判), `route_matrix[]`(高德真实两两通勤矩阵), `preference_text`, `feedback_violations[]` → 出参：`title`, `ordered_poi_ids`, `excluded_poi_ids`, `schedule[]`, `rationale`, `used_fallback`（供 Java 硬约束校验与最多 2 轮反思重排） |
 | `POST /internal/v1/images/generate` | JSON | 入参：`provider_cfg`, `model_id`, `prompt`, `aspect_ratio` → 出参：`image_base64` 或临时下载 URL、耗时与修订提示词 |
 
 ---

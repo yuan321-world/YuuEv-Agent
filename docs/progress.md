@@ -17,7 +17,10 @@
 | **第三阶段：编码交付** | V1-1 完整认证闭环（滑块人机/邮箱码/双 Token 7 天续期/找回密码/GitHub OAuth2） | 已完成 | Java 认证与资料 API（`mvn test` 18/18）、Vue 滑块与认证弹窗（AC-01） |
 | **第三阶段：编码交付** | V1-2 API 模型自动发现与四档推理引擎（AC-03） | 已完成 | Python `/v1/models` 能力打标与四档推理适配（`pytest` 14/14）、Java 加密配置与发现接口（`mvn test` 22/22）、Vue API 设置弹窗与模型/推理控件 |
 | **第三阶段：编码交付** | V1-3 极简流式对话、会话管理与双免费模型兜底（AC-02） | 已完成 | Python SSE/CoT/Stop 引擎（`pytest` 18/18）、Java 会话/附件/游客限额/智谱+硅基流动兜底（`mvn package` 27/27）、Vue 流式对话与侧边栏会话管理 |
-| **第三阶段：编码交付** | V2 交互式地图探索与硬约束行程规划（AC-04 ~ AC-06）；V3 ~ V4 | 待开始 | **V1 里程碑全部收官**，下一阶段进入 V2 地图探索（高德缓存 + Map Agent + 硬约束校验） |
+| **第三阶段：编码交付** | V2-1 高德地图底座、Java Redis 缓存与城市标点探索（AC-05 / AC-09） | 已完成 | Java `AmapService`（POI/天气/周边/路径 + Redis 30m/24h 缓存，`mvn package` 30/30）、Vue 高德 JS API 2.0 明暗自适应探索页 |
+| **第三阶段：编码交付** | V2-2 全国城市检索、Map Agent 主动并行口碑收集、地点收藏与面板追问（AC-05） | 已完成 | Python Map Agent 引擎（`pytest` 22/22）、Java `MapAgentService`/`MapSavedPlaceService` 与极速路由+缓存（`mvn package` 36/36）、Vue 结构化探店卡片与多轮追问（`vue-tsc` + `vite build` 零报错） |
+| **第三阶段：编码交付** | V2-3 多点收藏串联、Java 确定性硬约束校验引擎、反思重排与地图折线导出（AC-06） | 已完成 | Python 路线规划反思核（`pytest` 27/27）、Java `ItineraryConstraintValidator` + `MapItineraryService` 与持久化/导出 API（`mvn package` 40/40）、Vue 多选串联、高德道路折线与 MD 导出（`vue-tsc` + `vite build` 零报错） |
+| **第三阶段：编码交付** | V3 图片画室与对话生图、联网搜索与个人偏好记忆、插件 / MCP / `SKILL.md` 扩展中心（AC-04 / AC-07 / AC-08） | 待开始 | 下一阶段进入 V3 收官（用户已确认取消 V4 离线评测脚本，聚焦产品本身） |
 
 ---
 
@@ -53,3 +56,22 @@
     * Java 端完成 `chat_session` / `chat_message` 全量 CRUD、附件上传（Redis 2h 缓存）、游客 IP 每日 5 轮 Redis 限额（超限返回 JSON `42901`）、无痕临时对话零落库、SSE 转发与 Token 累计入库，`mvn package` **27/27** 全通过；
     * 前端完成去卡片化流式对话视图（DOMPurify + Markdown + KaTeX + Highlight.js、代码块顶栏与一键复制代码、CoT 折叠、右侧消息复制与内联编辑重发、流式输出中途打断直发、智能贴底滚动与回底按钮、`+` 菜单与 `Ctrl+V` 截图粘贴/拖拽上传、缩略图全屏灯箱预览、非视觉模型一键切换提示、DeepSeek Harness 风格四档推理滑块浮层、分组模型选择器、Web Speech 语音输入）及侧边栏历史会话（新建、搜索、置顶、内联重命名、删除），`vue-tsc` 与 `vite build` 零报错；
     * Python 客户端加固「国内直连 + 海外代理」自动回退机制并同步匹配四档 `max_tokens`/`thinking_budget`；实机联调与智谱 Flash 全家桶（含 `glm-4.1v-thinking-flash` 视觉识图）全部跑通，V1 阶段（AC-01 ~ AC-03）完整收官。
+  * **V2-1 高德地图底座与 Redis 缓存层收官**：
+    * Java 端完成 `AmapService.java` 与 `MapController.java`（10 座热门城市目录、`GET /api/map/cities`、`GET /api/map/places`、`GET /api/map/places/{poiId}`，封装高德 POI 检索/详情/周边/天气/步行与驾车路径规划，接入 Redis 天气 30m / POI 24h 缓存），`mvn package` **30/30** 全通过；
+    * 前端 `vite.config.ts` 配置 `envDir: '..'` 自动读取根目录 `.env` 的 `VITE_AMAP_JS_KEY` / `VITE_AMAP_SECURITY_CODE`，完成 `amapLoader.ts` 与 `MapExploreView.vue`（真实高德 JS API 2.0 浅/深色彩色标准图 + 卫星图/路网图层切换、精致城市选择器、景点/餐厅筛选、关键词搜索、实时天气栏及标点与右侧列表双向联动），`vue-tsc` 与 `vite build` 零报错；
+    * 实机联调验证南京实时数据（17 个热门景点/餐厅 + 实时天气）首次查询 `2073 ms`，命中 Redis 缓存后降至 `56 ms`（提速约 37 倍）。
+  * **V2-2 全国城市检索、Map Agent 主动并行收集、地点收藏与面板追问收官（AC-05）**：
+    * **全国任意城市搜索与 QPS 容错**：升级 `AmapService.searchCities(q)` 与 `resolveCity` 接入高德 `/v3/config/district`，增加按 `adcode` 独立 7 天 Redis 索引缓存与高德 `10021` QPS 限频退避重试，支持实时搜索切换全国任意地级市/区县（实测厦门 `350200`、大理 `532900`、景德镇 `360200`、青岛 `370200` 均正确拉取当地 POI 与实时天气）；
+    * **Python Map Agent 执行核**：新增 `app/schemas/map.py`、`app/services/web_search.py`（多源公开口碑摘要兜底检索）、`app/services/map_agent.py` 与 `app/routers/map.py`（`POST /internal/v1/map/explore/stream` 与 `/ask/stream`，强制 `X-Internal-Token` 403 校验），并行融合高德详情 + 天气 + 周边 POI + 多源口碑，流式输出 `status / sources / token / place_card / done`，`pytest` **21/21** 全通过；
+    * **Java 编排与收藏持久化**：新增 `MapSavedPlace` 实体与 Mapper、`MapSavedPlaceService`（`map_saved_place` 增删查与 `user_id` 隔离）、`MapAgentService`（遵循未登录默认模型锁定与登录用户偏好记忆注入）、`PythonEngineClient` 地图流式转发与 `MapController` 完整 V2-2 接口，`mvn package` **33/33** 全通过；
+    * **Vue 3 地图探索面板**：新增 `MapPlaceDetailPanel.vue` 并升级 `MapExploreView.vue` / `api/map.ts` / `api/sse.ts`，支持全国防抖城市搜索、点击地图标点自动触发流式口碑避坑收集、四维结构化卡片（推荐理由/必看必点/避坑提醒/实用贴士）、来源标注、可点击顺路搭配飞图联动、「发现 / 已收藏」双标签收藏管理与面板底部多轮追问，`vue-tsc` 与 `vite build` 零报错；
+    * **实机联调与极速响应优化**：验证厦门南普陀寺流式收集、青岛冷启动城市切换及未登录 401 拦截全链路通过；并完成 4 项性能提速（地图默认免费源自动路由至智谱 `glm-4-flash-250414`、探索卡片 Redis 6h/2h 隔离缓存、Java 侧天气+周边并行拉取 + Python 口碑 2s 超时与 6h 内存缓存、前端「重新分析」强制刷新与模型/缓存标签），实测冷启动探索首字从 `24.5s` 降至 **`1.29s`**（总计 `5.84s`），二次点击命中缓存 **`34ms` 秒开**，面板追问首字 **`0.68s`**、总计 **`1.76s`**（`pytest` 23/23、`mvn package` 36/36）。
+* **2026-12-23**：
+  * 修复 Map Agent 列表解析正则误吞行首时间/数字（如 `18:00`）问题并升级卡片缓存版本（`yuuev:map:card:v2:`）；
+  * 修复高德四大直辖市（上海/北京/重庆/天津）`adcode` 归一化与城市邻近兜底过滤，彻底解决切到上海等直辖市被拉成全国视图的问题；
+  * **对话页右侧沙盒实时运行预览（Artifacts / Canvas 体验）**：新增 `codePreview.ts` 与 `CodePreviewDrawer.vue`，在 `ChatView.vue` 实现 HTML / CSS / JS / SVG 代码块一键「运行预览」、可拖拽调宽分屏侧边栏、严格无 `allow-same-origin` 安全隔离 `iframe`、实时源码编辑防抖刷新、全屏/重启/下载、沙盒报错捕获一键「让 AI 修复」及多轮迭代自动热更新（`vue-tsc` 与 `vite build` 零报错）。
+  * **V2-3 多点硬约束行程串联、地图折线与 Markdown 导出收官（AC-06，V2 全部完成；取消 V4 聚焦产品本身）**：
+    * **Python 规划与反思重排核**：新增 `app/services/route_planner.py` 与 `POST /internal/v1/map/plan-route`（强校验 `X-Internal-Token` 403），依据高德两两通勤矩阵、营业时段、闭馆标记、预算与上一轮 `feedback_violations` 反思重排，并内置精确 TSP 最短路径兜底，`pytest` **27/27** 全通过；
+    * **Java 确定性硬约束校验引擎与持久化**：新增 `ItineraryConstraintValidator`（覆盖闭馆日冲突与跨周边界如 `周五至周二`、营业时段窗口、预算上限、单日通勤上限及 TSP 绕路检测）、`MapItineraryService`（高德路径矩阵 + 最多 2 轮反思重排 + 精确有向道路折线 + `map_itinerary` 持久化 + Markdown 行程单导出）及 `MapController` 完整接口（`/api/map/itineraries/plan`、列表、删除、导出），`mvn package` **40/40** 全通过；
+    * **Vue 3 多选串联与地图折线可视化**：新增 `MapItineraryPanel.vue` 并升级 `MapExploreView.vue` / `api/map.ts`，支持在「已收藏」勾选 2~8 个地点配置出行日期/出发时间/预算并一键串联，地图直接绘制高德真实步行虚线/驾车实线折线与带序号 `1→2→3` 站点标点，右侧展示硬约束校验徽章、分时段通勤时间表、历史已保存行程切换与一键导出 `.md` 行程单，`vue-tsc` 与 `vite build` 零报错；
+    * **实机联调**：验证未登录 `/api/map/itineraries*` 全部 `401` 拦截、Python 无内部 Token 返回 `403`、实连 `glm-4-flash-250414` 在周一场景自动剔除闭馆博物馆并按最短顺路顺序串联输出合法 JSON。

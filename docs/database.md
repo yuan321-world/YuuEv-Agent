@@ -197,4 +197,6 @@ erDiagram
 | `yuuev:auth:refresh:{userId}:{jti}` | String | `7d` | 记住登录状态 7 天 Refresh Token 白名单；退出登录或重置密码时主动吊销 |
 | `yuuev:guest:quota:{clientIp}` | String (Int) | `24h` | 游客免登录免费对话轮数计数（默认上限 5 轮/日） |
 | `yuuev:amap:weather:{cityCode}` | String (JSON) | `30m` | 高德实时天气缓存 |
-| `yuuev:amap:poi:{hash}` | String (JSON) | `24h` | 高德 POI 详情、列表及路径规划结果缓存，降低第三方配额消耗 |
+| `yuuev:amap:poi:{hash}` | String (JSON) | `24h` | 高德 POI 详情、列表、周边及路径规划结果缓存，降低第三方配额消耗 |
+| `yuuev:amap:city:{adcode}` | String (JSON) | `7d` | 全国行政区划 `adcode` 单城索引缓存，切城零冗余高德查询 |
+| `yuuev:map:card:{poiId}` / `yuuev:map:card:u:{userId}:{prefHash}:{poiId}` | String (JSON) | `6h` / `2h` | Map Agent 地点探索结构化卡片缓存（无偏好 6h 共享 / 带个人偏好 2h 按用户隔离；`forceRefresh=true` 跳过） |

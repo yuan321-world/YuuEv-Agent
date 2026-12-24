@@ -16,6 +16,7 @@ public class AppProperties {
     private FreeProviders freeProviders = new FreeProviders();
     private Mail mail = new Mail();
     private Github github = new Github();
+    private Amap amap = new Amap();
     private Storage storage = new Storage();
 
     @Data
@@ -79,6 +80,12 @@ public class AppProperties {
         private String clientId = "";
         private String clientSecret = "";
         private String redirectUri = "http://localhost:8080/api/auth/oauth/github/callback";
+    }
+
+    @Data
+    public static class Amap {
+        private String webApiKey = "";
+        private String baseUrl = "https://restapi.amap.com";
     }
 
     @Data

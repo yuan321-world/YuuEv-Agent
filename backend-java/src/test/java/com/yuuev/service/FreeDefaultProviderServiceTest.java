@@ -38,6 +38,14 @@ class FreeDefaultProviderServiceTest {
         assertThat(primary).isPresent();
         assertThat(primary.get().providerCode()).isEqualTo("zhipu");
         assertThat(primary.get().modelId()).isEqualTo("glm-4.5-flash");
+
+        Optional<FreeDefaultProviderService.ResolvedFreeProvider> fastMap =
+                service.resolveFastMapProvider();
+        assertThat(fastMap).isPresent();
+        assertThat(fastMap.get().providerCode()).isEqualTo("zhipu");
+        assertThat(fastMap.get().modelId()).isEqualTo("glm-4-flash-250414");
+        assertThat(service.isSlowFreeReasoningModel("glm-4.5-flash")).isTrue();
+        assertThat(service.isSlowFreeReasoningModel("glm-4-flash-250414")).isFalse();
     }
 
     @Test

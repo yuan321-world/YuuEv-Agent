@@ -8,6 +8,7 @@ import com.yuuev.common.ErrorCode;
 import com.yuuev.vo.DiscoverModelsVO;
 import com.yuuev.vo.DiscoveredModelVO;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
@@ -27,7 +28,10 @@ public class PythonEngineClient {
     private final WebClient pythonEngineWebClient;
     private final ObjectMapper objectMapper;
 
-    public PythonEngineClient(WebClient pythonEngineWebClient, ObjectMapper objectMapper) {
+    public PythonEngineClient(
+            @Qualifier("pythonEngineWebClient") WebClient pythonEngineWebClient,
+            ObjectMapper objectMapper
+    ) {
         this.pythonEngineWebClient = pythonEngineWebClient;
         this.objectMapper = objectMapper;
     }
@@ -96,8 +100,36 @@ public class PythonEngineClient {
     }
 
     public Flux<ServerSentEvent<String>> streamChat(Map<String, Object> payload) {
+        return streamInternalSse("/internal/v1/chat/stream", payload);
+    }
+
+    public Flux<ServerSentEvent<String>> streamMapExplore(Map<String, Object> payload) {
+        return streamInternalSse("/internal/v1/map/explore/stream", payload);
+    }
+
+    public Flux<ServerSentEvent<String>> streamMapAsk(Map<String, Object> payload) {
+        return streamInternalSse("/internal/v1/map/ask/stream", payload);
+    }
+
+    public PythonRoutePlanResponse planMapRoute(Map<String, Object> payload) {
+        try {
+            return pythonEngineWebClient.post()
+                    .uri("/internal/v1/map/plan-route")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(payload)
+                    .retrieve()
+                    .bodyToMono(PythonRoutePlanResponse.class)
+                    .timeout(Duration.ofSeconds(40))
+                    .block();
+        } catch (Exception ex) {
+            log.warn("Python plan-route call failed, will fallback locally: {}", ex.getMessage());
+            return null;
+        }
+    }
+
+    private Flux<ServerSentEvent<String>> streamInternalSse(String uri, Map<String, Object> payload) {
         return pythonEngineWebClient.post()
-                .uri("/internal/v1/chat/stream")
+                .uri(uri)
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.TEXT_EVENT_STREAM)
                 .bodyValue(payload)
@@ -154,6 +186,24 @@ public class PythonEngineClient {
             @JsonProperty("supports_reasoning") boolean supportsReasoning,
             @JsonProperty("supports_vision") boolean supportsVision,
             @JsonProperty("supports_image") boolean supportsImage
+    ) {
+    }
+
+    public record PythonRoutePlanStop(
+            @JsonProperty("poi_id") String poiId,
+            String name,
+            @JsonProperty("stay_minutes") Integer stayMinutes,
+            String note
+    ) {
+    }
+
+    public record PythonRoutePlanResponse(
+            String title,
+            @JsonProperty("ordered_poi_ids") List<String> orderedPoiIds,
+            @JsonProperty("excluded_poi_ids") List<String> excludedPoiIds,
+            List<PythonRoutePlanStop> schedule,
+            String rationale,
+            @JsonProperty("used_fallback") boolean usedFallback
     ) {
     }
 }

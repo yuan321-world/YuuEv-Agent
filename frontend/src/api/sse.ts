@@ -13,6 +13,7 @@ export interface SseHandlers {
   onToken?: (payload: SseDeltaPayload) => void
   onSources?: (payload: SseSourceItem[]) => void
   onImage?: (payload: SseImagePayload) => void
+  onPlaceCard?: (payload: Record<string, unknown>) => void
   onDone?: (payload: SseDonePayload) => void
   onError?: (error: Error) => void
 }
@@ -156,6 +157,9 @@ function dispatchSseBlock(
         break
       case 'image':
         handlers.onImage?.(parsed as SseImagePayload)
+        break
+      case 'place_card':
+        handlers.onPlaceCard?.(parsed as Record<string, unknown>)
         break
       case 'done':
         handlers.onDone?.(parsed as SseDonePayload)

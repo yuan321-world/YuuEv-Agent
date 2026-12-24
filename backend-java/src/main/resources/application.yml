@@ -68,5 +68,8 @@ yuuev:
     client-id: ${GITHUB_CLIENT_ID:}
     client-secret: ${GITHUB_CLIENT_SECRET:}
     redirect-uri: ${GITHUB_REDIRECT_URI:http://localhost:8080/api/auth/oauth/github/callback}
+  amap:
+    web-api-key: ${AMAP_WEB_API_KEY:}
+    base-url: https://restapi.amap.com
   storage:
     local-dir: ${STORAGE_LOCAL_DIR:./storage}

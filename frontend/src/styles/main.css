@@ -28,6 +28,14 @@
   @apply select-none font-mono lowercase tracking-tight;
 }
 
+.markdown-body .code-block-actions {
+  @apply flex items-center gap-1.5;
+}
+
+.markdown-body .code-preview-btn {
+  @apply cursor-pointer rounded-md bg-neutral-900 px-2 py-0.5 text-[11px] font-medium text-white transition-opacity hover:opacity-85 dark:bg-white dark:text-neutral-900;
+}
+
 .markdown-body .code-copy-btn {
   @apply cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition-colors hover:bg-neutral-200/80 hover:text-neutral-950 dark:text-neutral-300 dark:hover:bg-neutral-700 dark:hover:text-white;
 }

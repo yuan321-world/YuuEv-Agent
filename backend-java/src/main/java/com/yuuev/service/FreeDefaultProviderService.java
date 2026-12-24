@@ -14,6 +14,8 @@ import java.util.Optional;
 @Service
 public class FreeDefaultProviderService {
 
+    public static final String FAST_ZHIPU_MAP_MODEL = "glm-4-flash-250414";
+
     private final AppProperties properties;
 
     public FreeDefaultProviderService(AppProperties properties) {
@@ -43,6 +45,40 @@ public class FreeDefaultProviderService {
                 first.apiKey(),
                 first.models().get(0).getId()
         ));
+    }
+
+    public Optional<ResolvedFreeProvider> resolveFastMapProvider() {
+        List<InternalFreeEntry> entries = buildEnabledEntries();
+        if (entries.isEmpty()) {
+            return Optional.empty();
+        }
+        for (InternalFreeEntry entry : entries) {
+            if ("zhipu".equals(entry.providerCode())) {
+                return Optional.of(new ResolvedFreeProvider(
+                        entry.providerCode(),
+                        entry.providerName(),
+                        entry.baseUrl(),
+                        entry.apiKey(),
+                        FAST_ZHIPU_MAP_MODEL
+                ));
+            }
+        }
+        return resolvePrimaryDefaultProvider();
+    }
+
+    public boolean isSlowFreeReasoningModel(String modelId) {
+        if (!notBlank(modelId)) {
+            return true;
+        }
+        String lower = modelId.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("glm-4.5")
+                || lower.contains("glm-4.6")
+                || lower.contains("glm-4.7")
+                || lower.contains("glm-z1")
+                || lower.contains("thinking")
+                || lower.contains("reasoner")
+                || lower.contains("r1")
+                || lower.contains("qwq");
     }
 
     public Optional<ResolvedFreeProvider> resolveDefaultProvider(String providerCode, String requestedModelId) {

@@ -30,6 +30,7 @@ export interface SseStatusPayload {
   requestId: string
   stage: string
   text: string
+  model?: string
   sessionId?: number
   sessionTitle?: string
   userMessageId?: number

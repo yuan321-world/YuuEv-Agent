@@ -16,4 +16,11 @@ public class WebClientConfig {
                 .defaultHeader(INTERNAL_TOKEN_HEADER, properties.getInternalServiceToken())
                 .build();
     }
+
+    @Bean
+    public WebClient amapWebClient(WebClient.Builder builder, AppProperties properties) {
+        return builder
+                .baseUrl(properties.getAmap().getBaseUrl())
+                .build();
+    }
 }
