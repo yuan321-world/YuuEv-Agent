@@ -103,15 +103,17 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 ### 2.5 图片画室（`/api/images`）
 | Method & Path | 权限 | 说明 |
 | :--- | :---: | :--- |
-| `POST /api/images/generate` | 登录 | 指定 `prompt`、`modelId`、`aspectRatio`(`1:1`/`16:9`/`3:4`) 调用文生图并持久化 |
-| `GET /api/images` ｜ `GET /api/images/{id}/file` ｜ `DELETE /api/images/{id}` | 登录 | 分页拉取历史生图画廊（含对话中生成的图片）；下载原图；删除记录 |
+| `GET /api/images/models` | 登录 | 返回当前用户可用的生图模型列表（汇总所有已加密保存服务商的自动识别生图模型与手动配置 `defaultImageModel` 并附带 `providerId`，以及智谱内置免费 `cogview-3-flash`） |
+| `POST /api/images/generate` | 登录 | 指定 `prompt`、`providerId`（可选，精准路由至指定已保存个人服务商而不覆盖当前激活对话源）、`modelId`、`freeProviderCode`、`aspectRatio`(`1:1`/`16:9`/`3:4`) 调用文生图并落盘 `storage/images/{userId}/` 与 `generated_image` 表 |
+| `GET /api/images` ｜ `GET /api/images/{id}/file` ｜ `DELETE /api/images/{id}` | 登录 / 签名URL | 拉取历史生图画廊（含对话中生成的图片）；原图文件流（支持 Bearer Token 或 2h 有效 HMAC 签名参数，越权/篡改返回 `403`）；删除记录与本地文件 |
 
 ### 2.6 插件与 Skill 中心（`/api/extensions`）
 | Method & Path | 权限 | 说明 |
 | :--- | :---: | :--- |
-| `GET /api/extensions` | **公开/登录** | 浏览内置工具插件、MCP 插件与 `SKILL.md` 技能列表（登录态返回个人启用状态与自定义项） |
-| `PATCH /api/extensions/{id}/toggle` | 登录 | 热启停某个插件或 Skill |
-| `POST /api/extensions` ｜ `PUT /api/extensions/{id}` ｜ `DELETE /api/extensions/{id}` | 登录 | 接入自定义 MCP 端点或新建/编辑/删除自定义 `SKILL.md` |
+| `GET /api/extensions` | **公开/登录** | 浏览内置工具插件（5 项）、自定义 MCP 端点与 `SKILL.md` 技能列表（游客返回只读内置目录零落库；登录态自动确保初始化 7 项内置配置并返回个人启用状态与自定义项） |
+| `PATCH /api/extensions/{id}/toggle` | 登录 | 热启停某个插件、MCP 或 Skill（停用 `web_search` / `image_gen` / `vision_read` 即时生效） |
+| `POST /api/extensions` ｜ `PUT /api/extensions/{id}` ｜ `DELETE /api/extensions/{id}` | 登录 | 接入自定义 MCP 端点或新建/编辑/删除自定义 `SKILL.md`（内置项禁止删除，严格 `user_id` 隔离） |
+| `POST /api/extensions/mcp/probe` | 登录 | 经 Python 引擎向指定 MCP Streamable HTTP / JSON-RPC 2.0 端点发送 `initialize` + `tools/list` 探测连通性与可用工具列表 |
 
 ---
 
@@ -126,6 +128,7 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 | `POST /internal/v1/map/ask/stream` | **SSE** | 入参：`provider_cfg`, `model_id`, `place`, `weather`, `nearby_pois[]`, `ai_summary`, `question`, `history[]`, `preference_text` → 出参：`status / token / done` 流式地点追问回答 |
 | `POST /internal/v1/map/plan-route` | JSON | 入参：`provider_cfg`, `model_id`, `city_code`, `travel_date`, `weekday_label`, `start_time`, `max_budget_rmb`, `places[]`(含营业时间与当日闭馆预判), `route_matrix[]`(高德真实两两通勤矩阵), `preference_text`, `feedback_violations[]` → 出参：`title`, `ordered_poi_ids`, `excluded_poi_ids`, `schedule[]`, `rationale`, `used_fallback`（供 Java 硬约束校验与最多 2 轮反思重排） |
 | `POST /internal/v1/images/generate` | JSON | 入参：`provider_cfg`, `model_id`, `prompt`, `aspect_ratio` → 出参：`image_base64` 或临时下载 URL、耗时与修订提示词 |
+| `POST /internal/v1/extensions/mcp/probe` | JSON | 入参：`endpoint_url`, `headers` → 出参：`reachable`, `server_name`, `tools[]`, `error`（强制 `X-Internal-Token` 403 校验） |
 
 ---
 

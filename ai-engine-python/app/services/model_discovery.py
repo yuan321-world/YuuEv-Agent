@@ -148,6 +148,7 @@ def detect_provider_hint(base_url: str) -> str:
         ("generativelanguage", "Google Gemini"),
         ("moonshot", "Moonshot (Kimi)"),
         ("bigmodel", "智谱 GLM"),
+        ("modelscope", "魔搭 ModelScope"),
         ("volces", "火山方舟"),
         ("groq", "Groq"),
         ("anthropic", "Anthropic"),

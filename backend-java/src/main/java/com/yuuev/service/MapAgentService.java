@@ -46,6 +46,7 @@ public class MapAgentService {
     private final AmapService amapService;
     private final UserApiProviderService apiProviderService;
     private final FreeDefaultProviderService freeDefaultProviderService;
+    private final ExtensionService extensionService;
     private final SysUserMapper sysUserMapper;
     private final PythonEngineClient pythonEngineClient;
     private final StringRedisTemplate redisTemplate;
@@ -55,6 +56,7 @@ public class MapAgentService {
             AmapService amapService,
             UserApiProviderService apiProviderService,
             FreeDefaultProviderService freeDefaultProviderService,
+            ExtensionService extensionService,
             SysUserMapper sysUserMapper,
             PythonEngineClient pythonEngineClient,
             StringRedisTemplate redisTemplate,
@@ -63,6 +65,7 @@ public class MapAgentService {
         this.amapService = amapService;
         this.apiProviderService = apiProviderService;
         this.freeDefaultProviderService = freeDefaultProviderService;
+        this.extensionService = extensionService;
         this.sysUserMapper = sysUserMapper;
         this.pythonEngineClient = pythonEngineClient;
         this.redisTemplate = redisTemplate;
@@ -70,6 +73,10 @@ public class MapAgentService {
     }
 
     public SseEmitter explorePlaceStream(Long currentUserId, String poiId, MapExploreRequest req) {
+        if (currentUserId != null && !extensionService.isPluginEnabled(currentUserId, "amap_poi")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用「高德 POI 与实时天气」插件，请先重新启用");
+        }
+        boolean enableWebSearch = currentUserId == null || extensionService.isPluginEnabled(currentUserId, "web_search");
         ResolvedLlm llm = resolveLlmForMap(
                 currentUserId,
                 req != null ? req.getFreeProviderCode() : null,
@@ -77,7 +84,7 @@ public class MapAgentService {
         );
         boolean forceRefresh = req != null && req.isForceRefresh();
         String preferenceText = loadPreference(currentUserId);
-        String cacheKey = buildCardCacheKey(poiId, currentUserId, preferenceText);
+        String cacheKey = buildCardCacheKey(poiId, currentUserId, preferenceText) + (enableWebSearch ? "" : ":noweb");
         Duration cacheTtl = (preferenceText == null || preferenceText.isBlank())
                 ? MAP_CARD_GENERAL_TTL
                 : MAP_CARD_PERSONAL_TTL;
@@ -109,6 +116,7 @@ public class MapAgentService {
         payload.put("poi_detail", toPythonPlace(place, city.getName()));
         payload.put("weather", toPythonWeather(weather));
         payload.put("nearby_pois", nearby.stream().map(p -> toPythonPlace(p, city.getName())).toList());
+        payload.put("enable_web_search", enableWebSearch);
         if (preferenceText != null && !preferenceText.isBlank()) {
             payload.put("preference_text", preferenceText);
         }

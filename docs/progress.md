@@ -20,7 +20,8 @@
 | **第三阶段：编码交付** | V2-1 高德地图底座、Java Redis 缓存与城市标点探索（AC-05 / AC-09） | 已完成 | Java `AmapService`（POI/天气/周边/路径 + Redis 30m/24h 缓存，`mvn package` 30/30）、Vue 高德 JS API 2.0 明暗自适应探索页 |
 | **第三阶段：编码交付** | V2-2 全国城市检索、Map Agent 主动并行口碑收集、地点收藏与面板追问（AC-05） | 已完成 | Python Map Agent 引擎（`pytest` 22/22）、Java `MapAgentService`/`MapSavedPlaceService` 与极速路由+缓存（`mvn package` 36/36）、Vue 结构化探店卡片与多轮追问（`vue-tsc` + `vite build` 零报错） |
 | **第三阶段：编码交付** | V2-3 多点收藏串联、Java 确定性硬约束校验引擎、反思重排与地图折线导出（AC-06） | 已完成 | Python 路线规划反思核（`pytest` 27/27）、Java `ItineraryConstraintValidator` + `MapItineraryService` 与持久化/导出 API（`mvn package` 40/40）、Vue 多选串联、高德道路折线与 MD 导出（`vue-tsc` + `vite build` 零报错） |
-| **第三阶段：编码交付** | V3 图片画室与对话生图、联网搜索与个人偏好记忆、插件 / MCP / `SKILL.md` 扩展中心（AC-04 / AC-07 / AC-08） | 待开始 | 下一阶段进入 V3 收官（用户已确认取消 V4 离线评测脚本，聚焦产品本身） |
+| **第三阶段：编码交付** | V3-1 图片画室与对话内生图双向联动（AC-07） | 已完成 | Python `/internal/v1/images/generate`（智谱免费 `cogview-3-flash` + OpenAI/硅基/魔搭等全量自定义 API，`pytest` 32/32）、Java `ImageService`/`ImageController`（20MB WebClient 缓冲 + 多服务商 `providerId` 精准路由 + HMAC 签名文件流 + 对话同步，`mvn package` 43/43）、Vue `ImagesView`（常驻「配置生图 API」入口与分组下拉）+ `ApiSettingsModal`（自定义手填生图模型 ID）+ `ChatView` 生图模式（`vue-tsc` + `vite build` 零报错） |
+| **第三阶段：编码交付** | V3-2 联网搜索、个人偏好记忆与插件 / MCP / `SKILL.md` 扩展中心（AC-04 / AC-08） | 已完成 | Java `ExtensionService`/`ExtensionController`（7 项内置热启停 + 自定义 MCP/SKILL CRUD + `sources_json` 落库，`mvn package` 49/49）、Python 通用联网检索/动态工具路由/MCP JSON-RPC 运行时（`pytest` 39/39）、Vue `ExtensionsView` + `PreferenceMemoryModal` + `ChatView` 联网开关/`@Skill` 召唤/来源角标（`vue-tsc` + `vite build` 零报错） |
 
 ---
 
@@ -75,3 +76,15 @@
     * **Java 确定性硬约束校验引擎与持久化**：新增 `ItineraryConstraintValidator`（覆盖闭馆日冲突与跨周边界如 `周五至周二`、营业时段窗口、预算上限、单日通勤上限及 TSP 绕路检测）、`MapItineraryService`（高德路径矩阵 + 最多 2 轮反思重排 + 精确有向道路折线 + `map_itinerary` 持久化 + Markdown 行程单导出）及 `MapController` 完整接口（`/api/map/itineraries/plan`、列表、删除、导出），`mvn package` **40/40** 全通过；
     * **Vue 3 多选串联与地图折线可视化**：新增 `MapItineraryPanel.vue` 并升级 `MapExploreView.vue` / `api/map.ts`，支持在「已收藏」勾选 2~8 个地点配置出行日期/出发时间/预算并一键串联，地图直接绘制高德真实步行虚线/驾车实线折线与带序号 `1→2→3` 站点标点，右侧展示硬约束校验徽章、分时段通勤时间表、历史已保存行程切换与一键导出 `.md` 行程单，`vue-tsc` 与 `vite build` 零报错；
     * **实机联调**：验证未登录 `/api/map/itineraries*` 全部 `401` 拦截、Python 无内部 Token 返回 `403`、实连 `glm-4-flash-250414` 在周一场景自动剔除闭馆博物馆并按最短顺路顺序串联输出合法 JSON。
+* **2026-12-24**：
+  * 完成 V2 阶段与对话代码预览防密钥泄露全检并推送 GitHub `origin/main`（commit `0f86319`）。
+  * **V3-1 图片画室与对话内生图双向联动收官（AC-07）**：
+    * **Python 文生图执行核**：新增 `app/schemas/image.py`、`app/services/image_generator.py` 与 `POST /internal/v1/images/generate`（强制 `X-Internal-Token` 403 校验），兼容智谱免费 `cogview-3-flash`（`1:1` 1024x1024 / `16:9` 1344x768 / `3:4` 864x1152）与标准 OpenAI/FLUX `/images/generations` 协议，自动下载上游临时 URL 转 Base64 回传，`pytest` **31/31** 全通过；
+    * **Java 画廊持久化与对话同步**：新增 `GeneratedImage` 实体/Mapper、`ImageService` 与 `ImageController`（`/api/images/models`、`generate`、列表、HMAC 2h 签名保护文件流、删除），落盘本地 `storage/images/{userId}/` 并严格 `user_id` 隔离；打通 `ChatStreamService` 的 `enableImageGen` 分支与 `ChatSessionService` 历史消息 `image_ids_json` 还原，对话内生图经 SSE `event: image` 展示并自动同步汇入画廊，`mvn package` **42/42** 全通过；
+    * **Vue 3 图片画室与对话生图入口**：完成 `ImagesView.vue`（模型选择、画幅切换、生成骨架动效、历史画廊网格含「来自对话」标识、灯箱大图、复制提示词、原图下载与删除）并在 `ChatView.vue` `+` 菜单接入「生成图片」开关与画幅快捷切换，`vue-tsc` 与 `vite build` 零报错；
+    * **实机联调**：验证未登录访问 `/api/images*` 均返回 `401`、篡改图片签名返回 `403`、Python 无内部 Token 返回 `403`，实测智谱免费 `cogview-3-flash` 生成 `1344x768` PNG（160 KB）耗时 `8.8s` 一次跑通；修复 Java `WebClientConfig` 默认 256 KB 缓冲拦截大图问题（调大至 `20 MB`）与错误提示，收敛内置免费模型仅保留 `cogview-3-flash`，并全面打通「用户自带生图 API Key」多服务商共存路由（支持手填任意生图模型 ID、不覆盖当前激活对话源、画室常驻「配置生图 API」入口并分组展示，`pytest` 32/32、`mvn package` 43/43）。
+* **2026-12-25**：
+  * **V3-2 联网搜索、个人偏好记忆与插件 / MCP / `SKILL.md` 扩展中心收官（AC-04 / AC-08，YuuEv 全部产品阶段圆满完成）**：
+    * **Java 扩展中心与对话来源持久化**：新增 `ExtensionService`、`ExtensionController`（`GET /api/extensions` 游客只读 7 项内置目录 + 登录态热启停/增删改 + `POST /api/extensions/mcp/probe`），在 `ChatStreamService` 接入内置插件热启停校验（停用 `web_search`/`image_gen`/`vision_read` 即时生效）、动态下发已启用的 `active_skills` 全文与 `mcp_servers`、全量捕获并落库 `chat_message.sources_json` 并在历史会话自动还原，`mvn package` **49/49** 全通过；
+    * **Python 动态工具路由、通用联网检索与 MCP 运行时**：新增 `app/services/extension_runtime.py`、`app/routers/extensions.py`（强制 `X-Internal-Token` 403 校验），扩展 `web_search.py` 实现免 Key 正规多源实时联网检索（移除被反爬投毒的 Bing HTML 抓取，改为 GitHub Trending/Search API + Google News 官方中文 RSS + 维基百科官方 API + Hacker News API + 防投毒相关性过滤，并兼容可选免费额度的 Tavily / 博查 API Key），在 `chat_streamer.py` 中实现动态工具路由（日常闲聊零工具 Schema 注入）、联网 `sources` SSE 事件流与编号引用、`SKILL.md` 上下文注入及自定义 MCP Streamable HTTP / JSON-RPC 2.0 探测与按需调用，`pytest` **39/39** 全通过；
+    * **Vue 3 扩展中心、个人偏好记忆与对话联动**：完成 `ExtensionsView.vue`（内置工具热启停开关 / 自定义 MCP 接入与实时工具探测 / `SKILL.md` 编辑与实时预览及一键去对话召唤）、`PreferenceMemoryModal.vue`（侧边栏与账户菜单入口，修改昵称与长期偏好即时注入对话及地图探索），并在 `ChatView.vue` `+` 菜单接入「联网实时搜索」开关、「召唤 `@Skill` 技能」（支持输入框键入 `@` 快捷联想）及回复下方可点击参考来源角标，`vue-tsc` 与 `vite build` 零报错；同步修复了对话切回自动贴底滚动与代码块「复制」文案。

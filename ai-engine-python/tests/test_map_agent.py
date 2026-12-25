@@ -148,17 +148,23 @@ async def test_web_search_reputation_caches_results_in_memory():
     async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        html_body = (
-            '<li class="b_algo"><h2><a href="https://example.com/guide">南普陀寺避坑攻略</a></h2>'
-            "<p>建议提前小程序预约，免费入园。</p></li>"
-        )
-        return httpx.Response(200, text=html_body)
+        if "news.google.com" in request.url.host:
+            rss_body = (
+                '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
+                "<item><title>南普陀寺避坑攻略</title>"
+                "<link>https://example.com/guide</link>"
+                "<description>建议提前小程序预约，免费入园。</description>"
+                "<source>旅行攻略</source></item>"
+                "</channel></rss>"
+            )
+            return httpx.Response(200, text=rss_body)
+        return httpx.Response(200, json={"query": {"search": []}})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         first = await search_place_reputation(client, "厦门", "南普陀寺", "SPOT", direct_http_client=client)
         second = await search_place_reputation(client, "厦门", "南普陀寺", "SPOT", direct_http_client=client)
 
-    assert calls == 1
+    assert calls == 2  # 1 Google News + 1 Wikipedia on miss; 0 on cache hit
     assert len(first) == 1
     assert len(second) == 1
     assert second[0].title == "南普陀寺避坑攻略"

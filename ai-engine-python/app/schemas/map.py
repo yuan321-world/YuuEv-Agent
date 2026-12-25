@@ -39,6 +39,7 @@ class MapExploreRequest(BaseModel):
     weather: MapWeatherInput | None = None
     nearby_pois: list[MapPlaceInput] = Field(default_factory=list)
     preference_text: str | None = None
+    enable_web_search: bool = True
 
 
 class MapAskHistoryItem(BaseModel):

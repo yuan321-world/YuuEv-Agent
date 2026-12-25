@@ -234,16 +234,24 @@ async def stream_map_explore(
             "requestId": request.request_id,
             "stage": "collecting",
             "model": request.model_id,
-            "text": f"正在核对「{place.name}」高德真实 POI、实况天气与多源口碑...",
+            "text": (
+                f"正在核对「{place.name}」高德真实 POI、实况天气与多源口碑..."
+                if request.enable_web_search
+                else f"正在核对「{place.name}」高德真实 POI 与实况天气（联网口碑插件已停用）..."
+            ),
         },
     )
 
-    snippets = await search_place_reputation(
-        http_client=http_client,
-        city_name=place.city_name or place.city_code,
-        place_name=place.name,
-        place_type=place.place_type,
-        direct_http_client=direct_http_client,
+    snippets = (
+        await search_place_reputation(
+            http_client=http_client,
+            city_name=place.city_name or place.city_code,
+            place_name=place.name,
+            place_type=place.place_type,
+            direct_http_client=direct_http_client,
+        )
+        if request.enable_web_search
+        else []
     )
 
     sources: list[dict[str, str]] = [{"label": "高德地图 POI 实况", "url": ""}]

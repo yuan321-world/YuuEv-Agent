@@ -9,12 +9,14 @@ import com.yuuev.common.BizException;
 import com.yuuev.common.ErrorCode;
 import com.yuuev.config.AppProperties;
 import com.yuuev.dto.ChatStreamRequest;
+import com.yuuev.dto.GenerateImageRequest;
 import com.yuuev.entity.ChatMessage;
 import com.yuuev.entity.ChatSession;
 import com.yuuev.entity.SysUser;
 import com.yuuev.mapper.ChatMessageMapper;
 import com.yuuev.mapper.ChatSessionMapper;
 import com.yuuev.mapper.SysUserMapper;
+import com.yuuev.vo.GeneratedImageVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.codec.ServerSentEvent;
@@ -33,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,6 +55,8 @@ public class ChatStreamService {
     private final SysUserMapper sysUserMapper;
     private final UserApiProviderService apiProviderService;
     private final FreeDefaultProviderService freeDefaultProviderService;
+    private final ImageService imageService;
+    private final ExtensionService extensionService;
     private final PythonEngineClient pythonEngineClient;
     private final StringRedisTemplate redisTemplate;
     private final AppProperties properties;
@@ -66,6 +71,8 @@ public class ChatStreamService {
             SysUserMapper sysUserMapper,
             UserApiProviderService apiProviderService,
             FreeDefaultProviderService freeDefaultProviderService,
+            ImageService imageService,
+            ExtensionService extensionService,
             PythonEngineClient pythonEngineClient,
             StringRedisTemplate redisTemplate,
             AppProperties properties,
@@ -77,6 +84,8 @@ public class ChatStreamService {
         this.sysUserMapper = sysUserMapper;
         this.apiProviderService = apiProviderService;
         this.freeDefaultProviderService = freeDefaultProviderService;
+        this.imageService = imageService;
+        this.extensionService = extensionService;
         this.pythonEngineClient = pythonEngineClient;
         this.redisTemplate = redisTemplate;
         this.properties = properties;
@@ -84,6 +93,18 @@ public class ChatStreamService {
     }
 
     public SseEmitter startStream(Long currentUserId, String clientIp, ChatStreamRequest req) {
+        if (req.isEnableImageGen()) {
+            if (currentUserId != null && !extensionService.isPluginEnabled(currentUserId, "image_gen")) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用 AI 文生图插件，请先重新启用");
+            }
+            return startChatImageGenerationStream(currentUserId, req);
+        }
+
+        if (req.isEnableWebSearch() && currentUserId != null
+                && !extensionService.isPluginEnabled(currentUserId, "web_search")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用联网实时检索插件，请先重新启用");
+        }
+
         Integer guestRemaining = null;
         if (currentUserId == null) {
             guestRemaining = consumeGuestQuota(clientIp);
@@ -98,17 +119,25 @@ public class ChatStreamService {
         boolean persist = (currentUserId != null && !req.isTemporary());
         List<ChatSessionService.StoredAttachment> attachments =
                 chatSessionService.resolveAttachmentsForUser(currentUserId, req.getAttachmentIds());
+        boolean hasImageAttachment = attachments.stream().anyMatch(ChatSessionService.StoredAttachment::isImage);
+        if (hasImageAttachment && currentUserId != null
+                && !extensionService.isPluginEnabled(currentUserId, "vision_read")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用视觉识图理解插件，请先重新启用");
+        }
 
         ChatSession persistedSession = null;
         Long persistedUserMessageId = null;
         List<Map<String, String>> contextMessages = new ArrayList<>();
         String preferenceText = null;
 
-        if (persist) {
+        if (currentUserId != null) {
             SysUser user = sysUserMapper.selectById(currentUserId);
             if (user != null) {
                 preferenceText = user.getPreferenceText();
             }
+        }
+
+        if (persist) {
 
             if (req.getSessionId() != null) {
                 persistedSession = chatSessionService.requireOwnedSession(currentUserId, req.getSessionId());
@@ -186,15 +215,23 @@ public class ChatStreamService {
         if (!attachments.isEmpty()) {
             pythonPayload.put("attachments", chatSessionService.toPythonAttachmentPayloads(attachments));
         }
+        ExtensionService.ActiveChatExtensions activeExts =
+                extensionService.resolveActiveChatExtensions(currentUserId, req.getSkillCodes());
+
         pythonPayload.put("enable_web_search", req.isEnableWebSearch());
         pythonPayload.put("enable_image_gen", req.isEnableImageGen());
-        if (req.getSkillCodes() != null && !req.getSkillCodes().isEmpty()) {
-            pythonPayload.put("active_skills", req.getSkillCodes());
+        pythonPayload.put("enabled_plugins", activeExts.enabledPlugins());
+        if (!activeExts.activeSkills().isEmpty()) {
+            pythonPayload.put("active_skills", activeExts.activeSkills());
+        }
+        if (!activeExts.mcpServers().isEmpty()) {
+            pythonPayload.put("mcp_servers", activeExts.mcpServers());
         }
 
         SseEmitter emitter = new SseEmitter(0L);
         StringBuilder contentBuf = new StringBuilder();
         StringBuilder cotBuf = new StringBuilder();
+        AtomicReference<String> sourcesJsonRef = new AtomicReference<>();
         AtomicInteger promptTokensRef = new AtomicInteger(0);
         AtomicInteger completionTokensRef = new AtomicInteger(0);
         AtomicBoolean finalized = new AtomicBoolean(false);
@@ -215,6 +252,7 @@ public class ChatStreamService {
                     currentUserId,
                     contentBuf.toString(),
                     cotBuf.toString(),
+                    sourcesJsonRef.get(),
                     promptTokensRef.get(),
                     completionTokensRef.get()
             );
@@ -252,6 +290,7 @@ public class ChatStreamService {
                         finalGuestRemaining,
                         contentBuf,
                         cotBuf,
+                        sourcesJsonRef,
                         promptTokensRef,
                         completionTokensRef,
                         finalized
@@ -280,6 +319,7 @@ public class ChatStreamService {
                                     currentUserId,
                                     contentBuf.toString(),
                                     cotBuf.toString(),
+                                    sourcesJsonRef.get(),
                                     promptTokensRef.get(),
                                     completionTokensRef.get()
                             );
@@ -297,6 +337,151 @@ public class ChatStreamService {
         subRef.set(subscription);
 
         return emitter;
+    }
+
+    private SseEmitter startChatImageGenerationStream(Long currentUserId, ChatStreamRequest req) {
+        if (currentUserId == null) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "对话生图与图片画廊同步需要先登录账号");
+        }
+        String requestId = (req.getRequestId() != null && !req.getRequestId().isBlank())
+                ? req.getRequestId().trim()
+                : "img_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
+        boolean persist = !req.isTemporary();
+
+        ChatSession persistedSession = null;
+        Long persistedUserMessageId = null;
+        if (persist) {
+            if (req.getSessionId() != null) {
+                persistedSession = chatSessionService.requireOwnedSession(currentUserId, req.getSessionId());
+                if (req.getTruncateFromMessageId() != null) {
+                    messageMapper.delete(new LambdaQueryWrapper<ChatMessage>()
+                            .eq(ChatMessage::getSessionId, persistedSession.getId())
+                            .eq(ChatMessage::getUserId, currentUserId)
+                            .ge(ChatMessage::getId, req.getTruncateFromMessageId()));
+                }
+                persistedSession.setUpdatedAt(LocalDateTime.now());
+                sessionMapper.updateById(persistedSession);
+            } else {
+                persistedSession = new ChatSession();
+                persistedSession.setUserId(currentUserId);
+                persistedSession.setTitle(chatSessionService.deriveTitleFromContent(req.getContent()));
+                persistedSession.setModelId(FreeDefaultProviderService.FREE_ZHIPU_IMAGE_MODEL);
+                persistedSession.setReasoningEffort("none");
+                persistedSession.setIsPinned(0);
+                persistedSession.setCreatedAt(LocalDateTime.now());
+                persistedSession.setUpdatedAt(LocalDateTime.now());
+                sessionMapper.insert(persistedSession);
+            }
+
+            ChatMessage userMsg = new ChatMessage();
+            userMsg.setSessionId(persistedSession.getId());
+            userMsg.setUserId(currentUserId);
+            userMsg.setRole("user");
+            userMsg.setContent(req.getContent().trim());
+            userMsg.setPromptTokens(0);
+            userMsg.setCompletionTokens(0);
+            userMsg.setCreatedAt(LocalDateTime.now());
+            messageMapper.insert(userMsg);
+            persistedUserMessageId = userMsg.getId();
+        }
+
+        SseEmitter emitter = new SseEmitter(0L);
+        Map<String, Object> initStatus = new LinkedHashMap<>();
+        initStatus.put("requestId", requestId);
+        initStatus.put("stage", "generating_image");
+        initStatus.put("text", "正在调用文生图模型绘制图片...");
+        if (persistedSession != null) {
+            initStatus.put("sessionId", persistedSession.getId());
+            initStatus.put("sessionTitle", persistedSession.getTitle());
+        }
+        if (persistedUserMessageId != null) {
+            initStatus.put("userMessageId", persistedUserMessageId);
+        }
+        sendJsonEvent(emitter, "status", initStatus);
+
+        final ChatSession finalSession = persistedSession;
+        CompletableFuture.runAsync(() -> {
+            try {
+                GenerateImageRequest imgReq = new GenerateImageRequest();
+                imgReq.setPrompt(req.getContent().trim());
+                imgReq.setAspectRatio(req.getImageAspectRatio() != null ? req.getImageAspectRatio() : "1:1");
+                imgReq.setSessionId(finalSession != null ? finalSession.getId() : null);
+                GeneratedImageVO img = imageService.generateAndSave(currentUserId, imgReq);
+
+                Map<String, Object> imgEvent = new LinkedHashMap<>();
+                imgEvent.put("imageId", img.getId());
+                imgEvent.put("url", img.getUrl());
+                imgEvent.put("model", img.getModelId());
+                imgEvent.put("ratio", img.getAspectRatio());
+                imgEvent.put("prompt", img.getPrompt());
+                sendJsonEvent(emitter, "image", imgEvent);
+
+                String caption = String.format(
+                        "已为你生成图片（模型：`%s` · 画幅 `%s`），并自动同步保存至左侧「图片」画廊。",
+                        img.getModelId(),
+                        img.getAspectRatio()
+                );
+                sendJsonEvent(emitter, "token", Map.of("delta", caption));
+
+                Long assistantMsgId = null;
+                if (persist && finalSession != null) {
+                    assistantMsgId = saveAssistantMessageWithImages(
+                            finalSession, currentUserId, caption, List.of(img.getId())
+                    );
+                }
+                emitDoneFrame(emitter, assistantMsgId, finalSession, 0, 0, false, null);
+                emitter.complete();
+            } catch (BizException ex) {
+                sendJsonEvent(emitter, "error", Map.of(
+                        "code", ex.getErrorCode().getCode(),
+                        "message", ex.getMessage()
+                ));
+                try {
+                    emitter.complete();
+                } catch (Exception ignored) {
+                    // closed
+                }
+            } catch (Exception ex) {
+                log.warn("Chat image generation failed: {}", ex.getMessage());
+                sendJsonEvent(emitter, "error", Map.of(
+                        "code", ErrorCode.UPSTREAM_ERROR.getCode(),
+                        "message", "生成图片失败，请稍后重试"
+                ));
+                try {
+                    emitter.complete();
+                } catch (Exception ignored) {
+                    // closed
+                }
+            }
+        });
+
+        return emitter;
+    }
+
+    private Long saveAssistantMessageWithImages(
+            ChatSession session,
+            Long userId,
+            String content,
+            List<Long> imageIds
+    ) {
+        ChatMessage assistantMsg = new ChatMessage();
+        assistantMsg.setSessionId(session.getId());
+        assistantMsg.setUserId(userId);
+        assistantMsg.setRole("assistant");
+        assistantMsg.setContent(content);
+        try {
+            assistantMsg.setImageIdsJson(objectMapper.writeValueAsString(imageIds));
+        } catch (Exception ignored) {
+            assistantMsg.setImageIdsJson(null);
+        }
+        assistantMsg.setPromptTokens(0);
+        assistantMsg.setCompletionTokens(0);
+        assistantMsg.setCreatedAt(LocalDateTime.now());
+        messageMapper.insert(assistantMsg);
+
+        session.setUpdatedAt(LocalDateTime.now());
+        sessionMapper.updateById(session);
+        return assistantMsg.getId();
     }
 
     public void stopStream(String requestId) {
@@ -349,6 +534,7 @@ public class ChatStreamService {
             Integer guestRemaining,
             StringBuilder contentBuf,
             StringBuilder cotBuf,
+            AtomicReference<String> sourcesJsonRef,
             AtomicInteger promptTokensRef,
             AtomicInteger completionTokensRef,
             AtomicBoolean finalized
@@ -390,7 +576,11 @@ public class ChatStreamService {
                     }
                     sendJsonEvent(emitter, "status", statusObj);
                 }
-                case "sources", "image" -> sendRawEvent(emitter, eventName, rawData);
+                case "sources" -> {
+                    sourcesJsonRef.set(rawData);
+                    sendRawEvent(emitter, "sources", rawData);
+                }
+                case "image" -> sendRawEvent(emitter, "image", rawData);
                 case "error" -> {
                     if (finalized.compareAndSet(false, true)) {
                         sendRawEvent(emitter, "error", rawData);
@@ -414,6 +604,7 @@ public class ChatStreamService {
                                     userId,
                                     contentBuf.toString(),
                                     cotBuf.toString(),
+                                    sourcesJsonRef.get(),
                                     promptTokens,
                                     completionTokens
                             );
@@ -437,6 +628,7 @@ public class ChatStreamService {
             Long userId,
             String content,
             String reasoningContent,
+            String sourcesJson,
             int promptTokens,
             int completionTokens
     ) {
@@ -446,6 +638,7 @@ public class ChatStreamService {
         assistantMsg.setRole("assistant");
         assistantMsg.setContent(content);
         assistantMsg.setReasoningContent(reasoningContent.isEmpty() ? null : reasoningContent);
+        assistantMsg.setSourcesJson(sourcesJson != null && !sourcesJson.isBlank() ? sourcesJson : null);
         assistantMsg.setPromptTokens(promptTokens);
         assistantMsg.setCompletionTokens(completionTokens);
         assistantMsg.setCreatedAt(LocalDateTime.now());

@@ -3,6 +3,8 @@ package com.yuuev.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.yuuev.client.PythonEngineClient;
+import com.yuuev.common.BizException;
+import com.yuuev.common.ErrorCode;
 import com.yuuev.dto.PlanItineraryRequest;
 import com.yuuev.entity.MapItinerary;
 import com.yuuev.entity.MapSavedPlace;
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -31,6 +34,7 @@ class MapItineraryServiceTest {
     private AmapService amapService;
     private MapAgentService mapAgentService;
     private ItineraryConstraintValidator validator;
+    private ExtensionService extensionService;
     private PythonEngineClient pythonEngineClient;
     private MapSavedPlaceMapper savedPlaceMapper;
     private MapItineraryMapper itineraryMapper;
@@ -43,6 +47,8 @@ class MapItineraryServiceTest {
         amapService = mock(AmapService.class);
         mapAgentService = mock(MapAgentService.class);
         validator = new ItineraryConstraintValidator();
+        extensionService = mock(ExtensionService.class);
+        when(extensionService.isPluginEnabled(any(), any())).thenReturn(true);
         pythonEngineClient = mock(PythonEngineClient.class);
         savedPlaceMapper = mock(MapSavedPlaceMapper.class);
         itineraryMapper = mock(MapItineraryMapper.class);
@@ -53,6 +59,7 @@ class MapItineraryServiceTest {
                 amapService,
                 mapAgentService,
                 validator,
+                extensionService,
                 pythonEngineClient,
                 savedPlaceMapper,
                 itineraryMapper,
@@ -154,6 +161,21 @@ class MapItineraryServiceTest {
         Map<String, String> exported = itineraryService.exportItineraryMarkdown(42L, 99L);
         assertThat(exported.get("filename")).endsWith(".md");
         assertThat(exported.get("markdown")).contains("夫子庙").contains("李记清真馆").contains("南京博物院");
+    }
+
+    @Test
+    void rejectsItineraryPlanningWhenAmapRoutePluginIsDisabled() {
+        when(extensionService.isPluginEnabled(42L, "amap_route")).thenReturn(false);
+
+        PlanItineraryRequest req = new PlanItineraryRequest();
+        req.setCityCode("nanjing");
+        req.setTravelDate("2026-12-28");
+        req.setPoiIds(List.of("P1", "P2"));
+
+        assertThatThrownBy(() -> itineraryService.planAndSaveItinerary(42L, req))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode())
+                .isEqualTo(ErrorCode.BAD_REQUEST);
     }
 
     private MapSavedPlace saved(String poiId, String name, String type, double lng, double lat, String openHours, String avgCost) {

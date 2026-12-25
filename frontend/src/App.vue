@@ -2,9 +2,11 @@
 import { onMounted, watch } from 'vue'
 import AuthModal from '@/components/auth/AuthModal.vue'
 import ApiSettingsModal from '@/components/settings/ApiSettingsModal.vue'
+import PreferenceMemoryModal from '@/components/settings/PreferenceMemoryModal.vue'
 import WorkspaceShell from '@/layouts/WorkspaceShell.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
+import { useExtensionStore } from '@/stores/extensions'
 import { useProviderStore } from '@/stores/provider'
 import { useThemeStore } from '@/stores/theme'
 
@@ -12,6 +14,7 @@ const themeStore = useThemeStore()
 const authStore = useAuthStore()
 const providerStore = useProviderStore()
 const chatStore = useChatStore()
+const extensionStore = useExtensionStore()
 
 watch(
   () => authStore.isAuthenticated,
@@ -19,9 +22,11 @@ watch(
     if (authenticated) {
       void providerStore.loadProviders()
       void chatStore.loadSessions()
+      void extensionStore.loadExtensions()
     } else {
       providerStore.clearSavedProviders()
       chatStore.resetForLogout()
+      void extensionStore.loadExtensions()
     }
   }
 )
@@ -30,6 +35,7 @@ onMounted(() => {
   themeStore.initThemeListener()
   void providerStore.loadDefaultFreeProviders()
   void authStore.bootstrapSession()
+  void extensionStore.ensureLoaded()
 })
 </script>
 
@@ -39,4 +45,5 @@ onMounted(() => {
   </WorkspaceShell>
   <AuthModal />
   <ApiSettingsModal />
+  <PreferenceMemoryModal />
 </template>

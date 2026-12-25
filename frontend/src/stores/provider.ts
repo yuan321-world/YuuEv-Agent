@@ -63,6 +63,7 @@ export const useProviderStore = defineStore('provider', () => {
   const guestConfig = ref<GuestTempProvider | null>(readGuestProvider())
   const loading = ref(false)
   const settingsModalOpen = ref(false)
+  const settingsModalMode = ref<'chat' | 'image'>('chat')
   const selectedModelId = ref<string>('')
   const selectedFreeProviderCode = ref<string | null>(null)
   const reasoningEffort = ref<ReasoningEffort>(readStoredEffort())
@@ -222,11 +223,12 @@ export const useProviderStore = defineStore('provider', () => {
     }
   }
 
-  const openSettingsModal = (): void => {
+  const openSettingsModal = (mode: 'chat' | 'image' = 'chat'): void => {
     if (!authStore.isAuthenticated) {
       authStore.openModal('login')
       return
     }
+    settingsModalMode.value = mode
     settingsModalOpen.value = true
     if (providers.value.length === 0) {
       void loadProviders()
@@ -267,9 +269,11 @@ export const useProviderStore = defineStore('provider', () => {
   const saveProviderAndRefresh = async (payload: SaveApiProviderRequest): Promise<ApiProviderVO> => {
     const saved = await saveApiProvider(payload)
     providers.value = await fetchApiProviders()
-    selectedFreeProviderCode.value = null
-    if (saved.active && saved.defaultChatModel) {
-      selectedModelId.value = saved.defaultChatModel
+    if (saved.active) {
+      selectedFreeProviderCode.value = null
+      if (saved.defaultChatModel) {
+        selectedModelId.value = saved.defaultChatModel
+      }
     }
     syncSelectedModel()
     return saved
@@ -341,6 +345,7 @@ export const useProviderStore = defineStore('provider', () => {
     guestConfig,
     loading,
     settingsModalOpen,
+    settingsModalMode,
     selectedModelId,
     selectedFreeProviderCode,
     reasoningEffort,

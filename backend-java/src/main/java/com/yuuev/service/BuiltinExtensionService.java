@@ -17,7 +17,31 @@ public class BuiltinExtensionService {
     }
 
     public void initDefaultsForUser(Long userId) {
-        List<UserPluginSkill> defaults = List.of(
+        List<UserPluginSkill> defaults = buildDefaultItems(userId);
+
+        for (UserPluginSkill item : defaults) {
+            Long exists = extensionMapper.selectCount(
+                    new LambdaQueryWrapper<UserPluginSkill>()
+                            .eq(UserPluginSkill::getUserId, userId)
+                            .eq(UserPluginSkill::getItemType, item.getItemType())
+                            .eq(UserPluginSkill::getCode, item.getCode())
+            );
+            if (exists == null || exists == 0) {
+                extensionMapper.insert(item);
+            }
+        }
+    }
+
+    public List<UserPluginSkill> buildGuestCatalog() {
+        List<UserPluginSkill> items = buildDefaultItems(0L);
+        for (int i = 0; i < items.size(); i++) {
+            items.get(i).setId((long) (i + 1));
+        }
+        return items;
+    }
+
+    private List<UserPluginSkill> buildDefaultItems(Long userId) {
+        return List.of(
                 buildItem(userId, "PLUGIN", "amap_poi", "高德 POI 与实时天气",
                         "查询城市热门景点、餐厅营业时间、评分人均与实时天气（带 Redis 缓存）", null),
                 buildItem(userId, "PLUGIN", "amap_route", "高德路径规划与通勤矩阵",
@@ -44,18 +68,6 @@ public class BuiltinExtensionService {
                         - 明确指出边界条件、性能权衡与潜在安全隐患。
                         """)
         );
-
-        for (UserPluginSkill item : defaults) {
-            Long exists = extensionMapper.selectCount(
-                    new LambdaQueryWrapper<UserPluginSkill>()
-                            .eq(UserPluginSkill::getUserId, userId)
-                            .eq(UserPluginSkill::getItemType, item.getItemType())
-                            .eq(UserPluginSkill::getCode, item.getCode())
-            );
-            if (exists == null || exists == 0) {
-                extensionMapper.insert(item);
-            }
-        }
     }
 
     private UserPluginSkill buildItem(

@@ -14,8 +14,9 @@ class Settings(BaseSettings):
     python_port: int = 8001
     java_callback_url: str = "http://127.0.0.1:8080"
     internal_service_token: str = ""
-    web_search_provider: str = "duckduckgo"
+    web_search_provider: str = "auto"
     tavily_api_key: str = ""
+    bocha_api_key: str = ""
     http_timeout_seconds: float = 60.0
 
     model_config = SettingsConfigDict(

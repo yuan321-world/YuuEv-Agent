@@ -15,6 +15,7 @@ import java.util.Optional;
 public class FreeDefaultProviderService {
 
     public static final String FAST_ZHIPU_MAP_MODEL = "glm-4-flash-250414";
+    public static final String FREE_ZHIPU_IMAGE_MODEL = "cogview-3-flash";
 
     private final AppProperties properties;
 
@@ -64,6 +65,26 @@ public class FreeDefaultProviderService {
             }
         }
         return resolvePrimaryDefaultProvider();
+    }
+
+    public Optional<ResolvedFreeProvider> resolveFreeImageProvider() {
+        List<InternalFreeEntry> entries = buildEnabledEntries();
+        for (InternalFreeEntry entry : entries) {
+            if ("zhipu".equals(entry.providerCode())) {
+                return Optional.of(new ResolvedFreeProvider(
+                        entry.providerCode(),
+                        entry.providerName(),
+                        entry.baseUrl(),
+                        entry.apiKey(),
+                        FREE_ZHIPU_IMAGE_MODEL
+                ));
+            }
+        }
+        return Optional.empty();
+    }
+
+    public boolean isBuiltInFreeImageModel(String modelId) {
+        return notBlank(modelId) && FREE_ZHIPU_IMAGE_MODEL.equalsIgnoreCase(modelId.trim());
     }
 
     public boolean isSlowFreeReasoningModel(String modelId) {

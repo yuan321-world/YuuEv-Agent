@@ -1,5 +1,7 @@
 package com.yuuev.controller;
 
+import com.yuuev.common.BizException;
+import com.yuuev.common.ErrorCode;
 import com.yuuev.common.Result;
 import com.yuuev.dto.MapAskRequest;
 import com.yuuev.dto.MapExploreRequest;
@@ -7,6 +9,7 @@ import com.yuuev.dto.PlanItineraryRequest;
 import com.yuuev.dto.SavePlaceRequest;
 import com.yuuev.security.AuthUserPrincipal;
 import com.yuuev.service.AmapService;
+import com.yuuev.service.ExtensionService;
 import com.yuuev.service.MapAgentService;
 import com.yuuev.service.MapItineraryService;
 import com.yuuev.service.MapSavedPlaceService;
@@ -40,17 +43,20 @@ public class MapController {
     private final MapAgentService mapAgentService;
     private final MapSavedPlaceService savedPlaceService;
     private final MapItineraryService itineraryService;
+    private final ExtensionService extensionService;
 
     public MapController(
             AmapService amapService,
             MapAgentService mapAgentService,
             MapSavedPlaceService savedPlaceService,
-            MapItineraryService itineraryService
+            MapItineraryService itineraryService,
+            ExtensionService extensionService
     ) {
         this.amapService = amapService;
         this.mapAgentService = mapAgentService;
         this.savedPlaceService = savedPlaceService;
         this.itineraryService = itineraryService;
+        this.extensionService = extensionService;
     }
 
     @GetMapping("/cities")
@@ -67,6 +73,9 @@ public class MapController {
             @RequestParam(value = "type", defaultValue = "all") String type,
             @RequestParam(value = "q", required = false) String q
     ) {
+        if (principal != null && !extensionService.isPluginEnabled(principal.userId(), "amap_poi")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用「高德 POI 与实时天气」插件，请先重新启用");
+        }
         MapPlacesResponseVO resp = amapService.explorePlaces(city, type, q);
         if (principal != null && resp.getPlaces() != null && !resp.getPlaces().isEmpty()) {
             Set<String> savedIds = savedPlaceService.getSavedPoiIds(principal.userId());
@@ -83,6 +92,9 @@ public class MapController {
             @PathVariable("poiId") String poiId,
             @RequestParam(value = "city", defaultValue = "nanjing") String city
     ) {
+        if (principal != null && !extensionService.isPluginEnabled(principal.userId(), "amap_poi")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用「高德 POI 与实时天气」插件，请先重新启用");
+        }
         MapPlaceVO detail = amapService.getPlaceDetail(poiId, city);
         if (principal != null) {
             detail.setSaved(savedPlaceService.getSavedPoiIds(principal.userId()).contains(detail.getPoiId()));

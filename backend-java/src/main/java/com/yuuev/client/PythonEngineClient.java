@@ -7,6 +7,7 @@ import com.yuuev.common.BizException;
 import com.yuuev.common.ErrorCode;
 import com.yuuev.vo.DiscoverModelsVO;
 import com.yuuev.vo.DiscoveredModelVO;
+import com.yuuev.vo.McpProbeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
@@ -83,7 +84,10 @@ public class PythonEngineClient {
                     .suggestedImageModel(raw.suggestedImageModel())
                     .build();
         } catch (WebClientResponseException ex) {
-            String message = extractPythonErrorMessage(ex.getResponseBodyAsString());
+            String message = extractPythonErrorMessage(
+                    ex.getResponseBodyAsString(),
+                    "上游模型列表拉取失败，请检查 Base URL 与 API Key"
+            );
             if (ex.getStatusCode().value() == 400) {
                 throw new BizException(ErrorCode.BAD_REQUEST, message);
             }
@@ -127,6 +131,84 @@ public class PythonEngineClient {
         }
     }
 
+    public PythonImageGenerateResponse generateImage(Map<String, Object> payload) {
+        try {
+            PythonImageGenerateResponse resp = pythonEngineWebClient.post()
+                    .uri("/internal/v1/images/generate")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(payload)
+                    .retrieve()
+                    .bodyToMono(PythonImageGenerateResponse.class)
+                    .timeout(Duration.ofSeconds(100))
+                    .block();
+            if (resp == null || resp.imageBase64() == null || resp.imageBase64().isBlank()) {
+                throw new BizException(ErrorCode.UPSTREAM_ERROR, "文生图引擎未返回图片数据");
+            }
+            return resp;
+        } catch (WebClientResponseException ex) {
+            log.warn("Python image generation HTTP {}: {}", ex.getStatusCode().value(), ex.getMessage());
+            String message = extractPythonErrorMessage(
+                    ex.getResponseBodyAsString(),
+                    "文生图上游服务返回异常，请稍后重试"
+            );
+            int status = ex.getStatusCode().value();
+            if (status == 400) {
+                throw new BizException(ErrorCode.BAD_REQUEST, message);
+            }
+            if (status == 403) {
+                throw new BizException(ErrorCode.FORBIDDEN, "内部服务鉴权失败");
+            }
+            if (status == 429) {
+                throw new BizException(ErrorCode.TOO_MANY_REQUESTS, message);
+            }
+            throw new BizException(ErrorCode.UPSTREAM_ERROR, message);
+        } catch (BizException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.warn("Python image generation failed: {}", ex.getMessage());
+            throw new BizException(ErrorCode.UPSTREAM_ERROR, "连接 AI 生图服务超时或异常，请稍后重试");
+        }
+    }
+
+    public McpProbeVO probeMcpServer(Map<String, Object> payload) {
+        try {
+            PythonMcpProbeResponse resp = pythonEngineWebClient.post()
+                    .uri("/internal/v1/extensions/mcp/probe")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(payload)
+                    .retrieve()
+                    .bodyToMono(PythonMcpProbeResponse.class)
+                    .timeout(Duration.ofSeconds(15))
+                    .block();
+            if (resp == null) {
+                return McpProbeVO.builder()
+                        .reachable(false)
+                        .tools(List.of())
+                        .error("MCP 探测未返回结果")
+                        .build();
+            }
+            List<McpProbeVO.McpToolItem> tools = resp.tools() == null ? List.of() : resp.tools().stream()
+                    .map(t -> McpProbeVO.McpToolItem.builder()
+                            .name(t.name())
+                            .description(t.description())
+                            .build())
+                    .toList();
+            return McpProbeVO.builder()
+                    .reachable(resp.reachable())
+                    .serverName(resp.serverName())
+                    .tools(tools)
+                    .error(resp.error())
+                    .build();
+        } catch (Exception ex) {
+            log.warn("Python MCP probe failed: {}", ex.getMessage());
+            return McpProbeVO.builder()
+                    .reachable(false)
+                    .tools(List.of())
+                    .error("无法连接 MCP 探测服务，请检查端点地址与网络")
+                    .build();
+        }
+    }
+
     private Flux<ServerSentEvent<String>> streamInternalSse(String uri, Map<String, Object> payload) {
         return pythonEngineWebClient.post()
                 .uri(uri)
@@ -153,9 +235,9 @@ public class PythonEngineClient {
         }
     }
 
-    private String extractPythonErrorMessage(String body) {
+    private String extractPythonErrorMessage(String body, String fallback) {
         if (body == null || body.isBlank()) {
-            return "上游模型列表拉取失败";
+            return fallback;
         }
         try {
             JsonNode root = objectMapper.readTree(body);
@@ -167,9 +249,9 @@ public class PythonEngineClient {
                 return detail.asText();
             }
         } catch (Exception ignored) {
-            // Fallback to default message
+            // Fallback to caller-provided default message
         }
-        return "上游模型列表拉取失败，请检查 Base URL 与 API Key";
+        return fallback;
     }
 
     private record PythonDiscoverResponse(
@@ -204,6 +286,29 @@ public class PythonEngineClient {
             List<PythonRoutePlanStop> schedule,
             String rationale,
             @JsonProperty("used_fallback") boolean usedFallback
+    ) {
+    }
+
+    public record PythonImageGenerateResponse(
+            @JsonProperty("image_base64") String imageBase64,
+            @JsonProperty("mime_type") String mimeType,
+            @JsonProperty("revised_prompt") String revisedPrompt,
+            String size,
+            @JsonProperty("elapsed_ms") int elapsedMs
+    ) {
+    }
+
+    private record PythonMcpTool(
+            String name,
+            String description
+    ) {
+    }
+
+    private record PythonMcpProbeResponse(
+            boolean reachable,
+            @JsonProperty("server_name") String serverName,
+            List<PythonMcpTool> tools,
+            String error
     ) {
     }
 }

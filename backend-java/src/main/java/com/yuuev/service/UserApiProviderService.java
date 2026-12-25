@@ -163,8 +163,8 @@ public class UserApiProviderService {
 
         DiscoverModelsVO discovered = pythonEngineClient.discoverModels(targetBaseUrl, plaintextApiKey);
 
-        // Persist refreshed model cache only for logged-in saved providers (never for guest keys)
-        if (savedTarget != null) {
+        // Persist refreshed model cache only for logged-in saved providers when caller requests auto-persist
+        if (savedTarget != null && !Boolean.FALSE.equals(req.getPersistCache())) {
             savedTarget.setCachedModelsJson(writeModelsJson(discovered.getModels()));
             if (savedTarget.getDefaultChatModel() == null && discovered.getSuggestedChatModel() != null) {
                 savedTarget.setDefaultChatModel(discovered.getSuggestedChatModel());
@@ -188,13 +188,22 @@ public class UserApiProviderService {
         if (active == null) {
             return null;
         }
+        return toDecryptedConfig(active);
+    }
+
+    public DecryptedProviderConfig resolveProviderByIdForUser(Long userId, Long providerId) {
+        UserApiProvider provider = requireOwnedProvider(userId, providerId);
+        return toDecryptedConfig(provider);
+    }
+
+    private DecryptedProviderConfig toDecryptedConfig(UserApiProvider entity) {
         return new DecryptedProviderConfig(
-                active.getId(),
-                active.getProviderName(),
-                active.getBaseUrl(),
-                cryptoService.decrypt(active.getApiKeyEncrypted()),
-                active.getDefaultChatModel(),
-                active.getDefaultImageModel()
+                entity.getId(),
+                entity.getProviderName(),
+                entity.getBaseUrl(),
+                cryptoService.decrypt(entity.getApiKeyEncrypted()),
+                entity.getDefaultChatModel(),
+                entity.getDefaultImageModel()
         );
     }
 

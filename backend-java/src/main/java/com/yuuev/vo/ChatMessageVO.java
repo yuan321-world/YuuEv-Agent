@@ -15,6 +15,8 @@ public class ChatMessageVO {
     private final String content;
     private final String reasoningContent;
     private final List<ChatAttachmentVO> attachments;
+    private final List<ChatSourceVO> sources;
+    private final List<GeneratedImageVO> images;
     private final Integer promptTokens;
     private final Integer completionTokens;
     private final LocalDateTime createdAt;

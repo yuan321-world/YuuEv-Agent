@@ -10,9 +10,11 @@ import {
   type ChatMessageVO,
   type ChatSessionVO,
 } from '@/api/chat'
+import type { ImageAspectRatio } from '@/api/images'
 import { startSseStream, type SseStreamHandle } from '@/api/sse'
 import { useAuthStore } from '@/stores/auth'
 import { useProviderStore } from '@/stores/provider'
+import type { SseImagePayload, SseSourceItem } from '@/types/api'
 
 export interface UiChatMessage {
   key: string
@@ -21,6 +23,8 @@ export interface UiChatMessage {
   content: string
   reasoningContent: string
   attachments: ChatAttachmentVO[]
+  sources: SseSourceItem[]
+  images: SseImagePayload[]
   streaming?: boolean
   stopped?: boolean
   error?: string
@@ -48,6 +52,10 @@ export const useChatStore = defineStore('chat', () => {
   const streaming = ref(false)
   const streamingStatusText = ref<string | null>(null)
   const temporaryMode = ref(false)
+  const enableWebSearch = ref(false)
+  const enableImageGen = ref(false)
+  const imageAspectRatio = ref<ImageAspectRatio>('1:1')
+  const selectedSkillCodes = ref<string[]>([])
   const guestRemaining = ref<number | null>(null)
   const pendingAttachments = ref<ChatAttachmentVO[]>([])
   const uploadingAttachment = ref(false)
@@ -183,6 +191,24 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  const toggleSkillCode = (code: string): void => {
+    if (selectedSkillCodes.value.includes(code)) {
+      selectedSkillCodes.value = selectedSkillCodes.value.filter((c) => c !== code)
+    } else {
+      selectedSkillCodes.value = [...selectedSkillCodes.value, code]
+    }
+  }
+
+  const activateSkill = (code: string): void => {
+    if (!selectedSkillCodes.value.includes(code)) {
+      selectedSkillCodes.value = [...selectedSkillCodes.value, code]
+    }
+  }
+
+  const removeSkillCode = (code: string): void => {
+    selectedSkillCodes.value = selectedSkillCodes.value.filter((c) => c !== code)
+  }
+
   const sendMessage = async (
     rawContent: string,
     truncateFromMessageId?: number,
@@ -197,13 +223,19 @@ export const useChatStore = defineStore('chat', () => {
     const content = trimmed || (hasPendingImage ? '请查看并分析这张图片' : '请分析上传的附件内容')
     chatError.value = null
 
-    if (!providerStore.hasConfiguredApi) {
+    if (!enableImageGen.value && !providerStore.hasConfiguredApi) {
       providerStore.openSettingsModal()
       return false
     }
 
+    if (enableImageGen.value && !authStore.isAuthenticated) {
+      chatError.value = '对话生图与图片画廊同步请先登录账号'
+      authStore.openModal('login')
+      return false
+    }
+
     // Prevent doomed 400 error when sending an image to a non-vision model; keep user's draft & image intact
-    if (hasPendingImage && !providerStore.selectedModel?.supportsVision) {
+    if (!enableImageGen.value && hasPendingImage && !providerStore.selectedModel?.supportsVision) {
       const currentName = providerStore.selectedModel?.id || '当前模型'
       chatError.value = `当前模型（${currentName}）不支持识图，请先点击输入框上方按钮切换至带「视觉」标签的模型（如 glm-4.1v-thinking-flash）后再发送`
       return false
@@ -231,6 +263,8 @@ export const useChatStore = defineStore('chat', () => {
       content,
       reasoningContent: '',
       attachments: attachmentsToSend,
+      sources: [],
+      images: [],
       cotExpanded: false,
     }
     const assistantMsg: UiChatMessage = {
@@ -239,6 +273,8 @@ export const useChatStore = defineStore('chat', () => {
       content: '',
       reasoningContent: '',
       attachments: [],
+      sources: [],
+      images: [],
       streaming: true,
       cotExpanded: true,
     }
@@ -254,6 +290,10 @@ export const useChatStore = defineStore('chat', () => {
         : 'none',
       temporary: temporaryMode.value,
       attachmentIds: attachmentsToSend.map((a) => a.fileId),
+      enableWebSearch: enableWebSearch.value,
+      enableImageGen: enableImageGen.value,
+      imageAspectRatio: imageAspectRatio.value,
+      skillCodes: selectedSkillCodes.value,
     }
 
     if (authStore.isAuthenticated && !temporaryMode.value && activeSessionId.value !== null) {
@@ -299,6 +339,15 @@ export const useChatStore = defineStore('chat', () => {
       onToken: (delta) => {
         streamingStatusText.value = null
         targetAssistant.content += delta.delta
+      },
+      onSources: (sourceItems) => {
+        if (Array.isArray(sourceItems) && sourceItems.length > 0) {
+          targetAssistant.sources = sourceItems
+        }
+      },
+      onImage: (imgPayload) => {
+        streamingStatusText.value = null
+        targetAssistant.images = [...targetAssistant.images, imgPayload]
       },
       onDone: (donePayload) => {
         targetAssistant.streaming = false
@@ -428,6 +477,10 @@ export const useChatStore = defineStore('chat', () => {
     streaming,
     streamingStatusText,
     temporaryMode,
+    enableWebSearch,
+    enableImageGen,
+    imageAspectRatio,
+    selectedSkillCodes,
     guestRemaining,
     pendingAttachments,
     uploadingAttachment,
@@ -442,6 +495,9 @@ export const useChatStore = defineStore('chat', () => {
     addAttachmentFile,
     removePendingAttachment,
     toggleCot,
+    toggleSkillCode,
+    activateSkill,
+    removeSkillCode,
     sendMessage,
     stopStreaming,
     editAndResend,
@@ -458,6 +514,14 @@ function toUiMessage(row: ChatMessageVO): UiChatMessage {
     content: row.content,
     reasoningContent: row.reasoningContent ?? '',
     attachments: row.attachments ?? [],
+    sources: row.sources ?? [],
+    images: (row.images ?? []).map((img) => ({
+      imageId: img.id,
+      url: img.url,
+      model: img.modelId,
+      ratio: img.aspectRatio,
+      prompt: img.prompt,
+    })),
     cotExpanded: false,
     promptTokens: row.promptTokens,
     completionTokens: row.completionTokens,

@@ -16,6 +16,7 @@ interface ProviderPreset {
 const presets: ProviderPreset[] = [
   { name: '智谱 BigModel', baseUrl: 'https://open.bigmodel.cn/api/paas/v4' },
   { name: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1' },
+  { name: '魔搭 ModelScope', baseUrl: 'https://api-inference.modelscope.cn/v1' },
   { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
   { name: 'DashScope (Qwen)', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
   { name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
@@ -31,8 +32,11 @@ const baseUrl = ref('')
 const apiKey = ref('')
 const showApiKey = ref(false)
 const discoveredModels = ref<DiscoveredModelVO[]>([])
+const selectedModelIds = ref<string[]>([])
+const onlyShowSelected = ref(false)
 const defaultChatModel = ref('')
 const defaultImageModel = ref('')
+const setAsActiveChat = ref(true)
 const modelSearch = ref('')
 
 const discovering = ref(false)
@@ -41,24 +45,66 @@ const busyProviderId = ref<number | null>(null)
 const errorMsg = ref<string | null>(null)
 const successMsg = ref<string | null>(null)
 
+const selectedModels = computed(() => {
+  const idSet = new Set(selectedModelIds.value)
+  return discoveredModels.value.filter((m) => idSet.has(m.id))
+})
+
 const filteredModels = computed(() => {
   const q = modelSearch.value.trim().toLowerCase()
-  if (!q) return discoveredModels.value
-  return discoveredModels.value.filter(
-    (m) => m.id.toLowerCase().includes(q) || m.caps.some((c) => c.toLowerCase().includes(q))
-  )
+  const selectedSet = new Set(selectedModelIds.value)
+  return discoveredModels.value.filter((m) => {
+    if (onlyShowSelected.value && !selectedSet.has(m.id)) return false
+    if (!q) return true
+    return m.id.toLowerCase().includes(q) || m.caps.some((c) => c.toLowerCase().includes(q))
+  })
 })
 
 const chatModelChoices = computed(() => {
-  const filtered = discoveredModels.value.filter(
+  const pool = selectedModels.value.length > 0 ? selectedModels.value : discoveredModels.value
+  const filtered = pool.filter(
     (m) => !m.supportsImage || m.caps.includes('对话') || m.caps.includes('推理') || m.caps.includes('视觉')
   )
-  return filtered.length > 0 ? filtered : discoveredModels.value
+  return filtered.length > 0 ? filtered : pool
 })
 
 const imageModelChoices = computed(() => {
-  return discoveredModels.value.filter((m) => m.supportsImage)
+  const pool = selectedModels.value.length > 0 ? selectedModels.value : discoveredModels.value
+  return pool.filter((m) => m.supportsImage)
 })
+
+const isModelSelected = (id: string): boolean => selectedModelIds.value.includes(id)
+
+const toggleModelSelection = (id: string): void => {
+  if (selectedModelIds.value.includes(id)) {
+    selectedModelIds.value = selectedModelIds.value.filter((item) => item !== id)
+    if (defaultChatModel.value === id) {
+      defaultChatModel.value = chatModelChoices.value[0]?.id ?? ''
+    }
+  } else {
+    selectedModelIds.value = [...selectedModelIds.value, id]
+    if (!defaultChatModel.value) {
+      const m = discoveredModels.value.find((item) => item.id === id)
+      if (m && !m.supportsImage) {
+        defaultChatModel.value = m.id
+      }
+    }
+  }
+}
+
+const selectAllFiltered = (): void => {
+  const next = new Set(selectedModelIds.value)
+  for (const m of filteredModels.value) {
+    next.add(m.id)
+  }
+  selectedModelIds.value = Array.from(next)
+}
+
+const clearSelectedModels = (): void => {
+  selectedModelIds.value = []
+  onlyShowSelected.value = false
+  defaultChatModel.value = ''
+}
 
 const resetFeedback = (): void => {
   errorMsg.value = null
@@ -72,8 +118,12 @@ const resetFormToNew = (): void => {
   apiKey.value = ''
   showApiKey.value = false
   discoveredModels.value = []
+  selectedModelIds.value = []
+  onlyShowSelected.value = false
   defaultChatModel.value = ''
   defaultImageModel.value = ''
+  setAsActiveChat.value =
+    providerStore.settingsModalMode !== 'image' || providerStore.providers.length === 0
   modelSearch.value = ''
   resetFeedback()
 }
@@ -86,6 +136,8 @@ const populateFromGuest = (): void => {
   apiKey.value = cfg?.apiKey ?? ''
   showApiKey.value = false
   discoveredModels.value = cfg?.models ? [...cfg.models] : []
+  selectedModelIds.value = discoveredModels.value.map((m) => m.id)
+  onlyShowSelected.value = false
   defaultChatModel.value = cfg?.defaultChatModel ?? ''
   defaultImageModel.value = cfg?.defaultImageModel ?? ''
   modelSearch.value = ''
@@ -99,8 +151,11 @@ const startEditProvider = (item: ApiProviderVO): void => {
   apiKey.value = ''
   showApiKey.value = false
   discoveredModels.value = [...(item.cachedModels ?? [])]
+  selectedModelIds.value = discoveredModels.value.map((m) => m.id)
+  onlyShowSelected.value = false
   defaultChatModel.value = item.defaultChatModel ?? ''
   defaultImageModel.value = item.defaultImageModel ?? ''
+  setAsActiveChat.value = item.active
   modelSearch.value = ''
   resetFeedback()
 }
@@ -125,22 +180,55 @@ const handleDiscover = async (): Promise<void> => {
 
   discovering.value = true
   try {
+    const previouslySelected = new Set(selectedModelIds.value)
     const res = await discoverProviderModels({
       providerId: editingId.value ?? undefined,
       baseUrl: trimmedUrl || undefined,
       apiKey: trimmedKey || undefined,
+      persistCache: false,
     })
     discoveredModels.value = res.models
-    if (res.suggestedChatModel && (!defaultChatModel.value || !res.models.some((m) => m.id === defaultChatModel.value))) {
-      defaultChatModel.value = res.suggestedChatModel
+    onlyShowSelected.value = false
+
+    const availableIds = new Set(res.models.map((m) => m.id))
+    let nextSelected: string[] = []
+    if (editingId.value !== null && previouslySelected.size > 0) {
+      nextSelected = res.models.filter((m) => previouslySelected.has(m.id)).map((m) => m.id)
     }
-    if (res.suggestedImageModel && (!defaultImageModel.value || !res.models.some((m) => m.id === defaultImageModel.value))) {
+
+    if (nextSelected.length === 0) {
+      if (res.models.length <= 10) {
+        nextSelected = res.models.map((m) => m.id)
+      } else {
+        const defaults = new Set<string>()
+        if (res.suggestedChatModel && availableIds.has(res.suggestedChatModel)) {
+          defaults.add(res.suggestedChatModel)
+        }
+        if (res.suggestedImageModel && availableIds.has(res.suggestedImageModel)) {
+          defaults.add(res.suggestedImageModel)
+        }
+        if (defaults.size === 0 && res.models[0]) {
+          defaults.add(res.models[0].id)
+        }
+        nextSelected = Array.from(defaults)
+      }
+    }
+    selectedModelIds.value = nextSelected
+
+    if (res.suggestedChatModel && (!defaultChatModel.value || !nextSelected.includes(defaultChatModel.value))) {
+      defaultChatModel.value = nextSelected.includes(res.suggestedChatModel)
+        ? res.suggestedChatModel
+        : chatModelChoices.value[0]?.id ?? ''
+    }
+    if (res.suggestedImageModel && (!defaultImageModel.value || !availableIds.has(defaultImageModel.value))) {
       defaultImageModel.value = res.suggestedImageModel
     }
     if (res.models.length === 0) {
       errorMsg.value = '已连通接口，但未识别出可用对话或生图模型'
+    } else if (res.models.length > 10) {
+      successMsg.value = `共拉取 ${res.models.length} 个模型，已默认勾选 ${nextSelected.length} 个；请搜索并勾选你需要的模型后再保存`
     } else {
-      successMsg.value = `成功拉取 ${res.models.length} 个可用模型并自动标注能力标签`
+      successMsg.value = `成功拉取 ${res.models.length} 个可用模型，可在下方自由勾选需要的模型`
     }
   } catch (err: unknown) {
     errorMsg.value = err instanceof Error ? err.message : '拉取模型失败，请检查地址与 Key'
@@ -160,6 +248,17 @@ const handleSave = async (): Promise<void> => {
     return
   }
 
+  if (discoveredModels.value.length > 0 && selectedModels.value.length === 0 && !defaultImageModel.value.trim()) {
+    errorMsg.value = '请至少勾选 1 个要保留的模型，或在上方手填生图模型 ID'
+    return
+  }
+
+  const modelsToSave = selectedModels.value
+  const safeDefaultChat =
+    defaultChatModel.value && modelsToSave.some((m) => m.id === defaultChatModel.value)
+      ? defaultChatModel.value
+      : modelsToSave.find((m) => !m.supportsImage)?.id || modelsToSave[0]?.id || null
+
   if (!authStore.isAuthenticated) {
     if (!key) {
       errorMsg.value = '游客临时体验需要填写 API Key（仅存在当前标签页内存）'
@@ -169,11 +268,11 @@ const handleSave = async (): Promise<void> => {
       providerName: name,
       baseUrl: url.replace(/\/+$/, ''),
       apiKey: key,
-      models: discoveredModels.value,
-      defaultChatModel: defaultChatModel.value || discoveredModels.value[0]?.id || null,
-      defaultImageModel: defaultImageModel.value || null,
+      models: modelsToSave,
+      defaultChatModel: safeDefaultChat,
+      defaultImageModel: defaultImageModel.value.trim() || null,
     })
-    successMsg.value = '已应用临时 API 配置（不会写入服务端数据库）'
+    successMsg.value = `已应用临时 API 配置（已选 ${modelsToSave.length} 个模型，不会写入服务端数据库）`
     return
   }
 
@@ -189,12 +288,16 @@ const handleSave = async (): Promise<void> => {
       providerName: name,
       baseUrl: url,
       apiKey: key || undefined,
-      cachedModels: discoveredModels.value,
-      defaultChatModel: defaultChatModel.value || null,
-      defaultImageModel: defaultImageModel.value || null,
-      active: true,
+      cachedModels: modelsToSave,
+      defaultChatModel: safeDefaultChat,
+      defaultImageModel: defaultImageModel.value.trim() || null,
+      active: setAsActiveChat.value,
     })
-    successMsg.value = editingId.value ? 'API 配置已更新并加密保存' : 'API 配置已 AES-256 加密保存并激活'
+    successMsg.value = editingId.value
+      ? `API 配置已更新（保留 ${modelsToSave.length} 个模型）`
+      : setAsActiveChat.value
+        ? `API 配置已 AES-256 加密保存并激活（已保留 ${modelsToSave.length} 个模型）`
+        : `API 配置已 AES-256 加密保存（保留 ${modelsToSave.length} 个模型，不影响原对话源）`
     resetFormToNew()
   } catch (err: unknown) {
     errorMsg.value = err instanceof Error ? err.message : '保存 API 配置失败'
@@ -217,19 +320,8 @@ const handleActivate = async (id: number): Promise<void> => {
 }
 
 const handleRefreshRow = async (item: ApiProviderVO): Promise<void> => {
-  resetFeedback()
-  busyProviderId.value = item.id
-  try {
-    const res = await providerStore.refreshSavedProviderModels(item.id)
-    if (editingId.value === item.id) {
-      discoveredModels.value = res.models
-    }
-    successMsg.value = `已刷新 ${item.providerName} 模型列表（共 ${res.models.length} 个）`
-  } catch (err: unknown) {
-    errorMsg.value = err instanceof Error ? err.message : '刷新模型列表失败'
-  } finally {
-    busyProviderId.value = null
-  }
+  startEditProvider(item)
+  await handleDiscover()
 }
 
 const handleDelete = async (id: number): Promise<void> => {
@@ -261,11 +353,14 @@ const goToLogin = (): void => {
 
 watch(
   () => providerStore.settingsModalOpen,
-  (open) => {
+  async (open) => {
     if (!open) return
     if (authStore.isAuthenticated) {
       resetFormToNew()
-      void providerStore.loadProviders()
+      await providerStore.loadProviders()
+      if (!editingId.value && providerStore.settingsModalMode === 'image' && providerStore.providers.length > 0) {
+        setAsActiveChat.value = false
+      }
     } else {
       populateFromGuest()
     }
@@ -377,6 +472,13 @@ watch(
                     </span>
                     <span class="rounded-full border border-neutral-200 px-2 py-0.5 text-[10px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
                       {{ item.cachedModels.length }} 个模型
+                    </span>
+                    <span
+                      v-if="item.defaultImageModel"
+                      class="max-w-[150px] truncate rounded-full border border-neutral-200 bg-neutral-100 px-2 py-0.5 text-[10px] text-neutral-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                      :title="`生图模型: ${item.defaultImageModel}`"
+                    >
+                      生图: {{ item.defaultImageModel }}
                     </span>
                   </div>
                   <p class="mt-0.5 truncate text-[11px] text-neutral-500 dark:text-neutral-400">
@@ -504,56 +606,133 @@ watch(
               </div>
             </div>
 
+            <!-- Custom Image Model ID (Always accessible, supports manual input without /v1/models) -->
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <label class="block text-xs text-neutral-600 dark:text-neutral-300">
+                  自定义 / 默认生图模型 ID（可选，支持直接手填）
+                </label>
+                <span class="text-[11px] text-neutral-400">
+                  保存后可在图片画室按服务商直接切换
+                </span>
+              </div>
+              <input
+                v-model="defaultImageModel"
+                type="text"
+                placeholder="例如 cogview-4 / dall-e-3 / gpt-image-1 / Kwai-Kolors/Kolors / Qwen/Qwen-Image"
+                class="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder-neutral-400 focus:border-neutral-500 focus:outline-none dark:border-neutral-700 dark:bg-surface-dark dark:text-neutral-100"
+              />
+              <div v-if="imageModelChoices.length > 0" class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span class="text-[11px] text-neutral-400">已识别生图模型：</span>
+                <button
+                  v-for="m in imageModelChoices.slice(0, 8)"
+                  :key="m.id"
+                  type="button"
+                  :class="[
+                    'rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors',
+                    defaultImageModel === m.id
+                      ? 'border-neutral-900 bg-neutral-900 text-white dark:border-neutral-100 dark:bg-neutral-100 dark:text-neutral-900'
+                      : 'border-neutral-200 text-neutral-600 hover:border-neutral-400 dark:border-neutral-700 dark:text-neutral-300 dark:hover:border-neutral-500',
+                  ]"
+                  @click="defaultImageModel = m.id"
+                >
+                  {{ m.id }}
+                </button>
+              </div>
+            </div>
+
+            <label
+              v-if="authStore.isAuthenticated && providerStore.providers.length > 0"
+              class="flex cursor-pointer items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300"
+            >
+              <input
+                v-model="setAsActiveChat"
+                type="checkbox"
+                class="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900 dark:border-neutral-600 dark:accent-white"
+              />
+              <span>同时设为当前激活的对话服务商（取消勾选可仅保存给图片画室使用，不影响当前对话模型）</span>
+            </label>
+
             <!-- Discovered Models Preview -->
             <div v-if="discoveredModels.length > 0" class="space-y-3 border-t border-neutral-200/70 pt-3 dark:border-neutral-700/70">
-              <div class="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label class="mb-1 block text-xs text-neutral-600 dark:text-neutral-300">默认对话模型</label>
-                  <select
-                    v-model="defaultChatModel"
-                    class="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 focus:border-neutral-500 focus:outline-none dark:border-neutral-700 dark:bg-surface-dark dark:text-neutral-100"
-                  >
-                    <option value="">自动选择</option>
-                    <option v-for="m in chatModelChoices" :key="m.id" :value="m.id">
-                      {{ m.id }} [{{ m.caps.join('/') }}]
-                    </option>
-                  </select>
-                </div>
-
-                <div>
-                  <label class="mb-1 block text-xs text-neutral-600 dark:text-neutral-300">默认生图模型</label>
-                  <select
-                    v-model="defaultImageModel"
-                    class="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 focus:border-neutral-500 focus:outline-none dark:border-neutral-700 dark:bg-surface-dark dark:text-neutral-100"
-                  >
-                    <option value="">自动选择（{{ imageModelChoices.length }} 个生图模型）</option>
-                    <option v-for="m in imageModelChoices" :key="m.id" :value="m.id">
-                      {{ m.id }}
-                    </option>
-                  </select>
-                </div>
+              <div>
+                <label class="mb-1 block text-xs text-neutral-600 dark:text-neutral-300">默认对话模型</label>
+                <select
+                  v-model="defaultChatModel"
+                  class="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 focus:border-neutral-500 focus:outline-none dark:border-neutral-700 dark:bg-surface-dark dark:text-neutral-100"
+                >
+                  <option value="">自动选择</option>
+                  <option v-for="m in chatModelChoices" :key="m.id" :value="m.id">
+                    {{ m.id }} [{{ m.caps.join('/') }}]
+                  </option>
+                </select>
               </div>
 
               <div>
-                <div class="mb-1.5 flex items-center justify-between gap-2">
-                  <span class="text-xs text-neutral-500 dark:text-neutral-400">
-                    已识别模型列表（{{ filteredModels.length }} / {{ discoveredModels.length }}）
-                  </span>
+                <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span class="font-medium text-neutral-700 dark:text-neutral-200">
+                      已勾选 {{ selectedModelIds.length }} / 共 {{ discoveredModels.length }} 个
+                    </span>
+                    <button
+                      type="button"
+                      class="rounded-md border border-neutral-200 px-2 py-0.5 text-[11px] text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                      @click="selectAllFiltered"
+                    >
+                      全选当前
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-md border border-neutral-200 px-2 py-0.5 text-[11px] text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                      @click="clearSelectedModels"
+                    >
+                      清空
+                    </button>
+                    <button
+                      type="button"
+                      :class="[
+                        'rounded-md border px-2 py-0.5 text-[11px] transition-colors',
+                        onlyShowSelected
+                          ? 'border-neutral-900 bg-neutral-900 text-white dark:border-neutral-100 dark:bg-neutral-100 dark:text-neutral-900'
+                          : 'border-neutral-200 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800',
+                      ]"
+                      @click="onlyShowSelected = !onlyShowSelected"
+                    >
+                      只看已选
+                    </button>
+                  </div>
                   <input
                     v-model="modelSearch"
                     type="text"
-                    placeholder="筛选模型或能力标签..."
+                    placeholder="搜索模型名或能力标签..."
                     class="w-48 rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs text-neutral-800 placeholder-neutral-400 focus:border-neutral-500 focus:outline-none dark:border-neutral-700 dark:bg-surface-dark dark:text-neutral-100"
                   />
                 </div>
-                <div class="max-h-40 divide-y divide-neutral-100 overflow-y-auto rounded-xl border border-neutral-200/80 dark:divide-neutral-800 dark:border-neutral-700/80">
+                <div class="max-h-48 divide-y divide-neutral-100 overflow-y-auto rounded-xl border border-neutral-200/80 dark:divide-neutral-800 dark:border-neutral-700/80">
                   <div
+                    v-if="filteredModels.length === 0"
+                    class="px-3 py-4 text-center text-xs text-neutral-400"
+                  >
+                    当前筛选下暂无匹配模型
+                  </div>
+                  <label
                     v-for="model in filteredModels"
                     :key="model.id"
-                    class="flex items-center justify-between gap-2 px-3 py-1.5 text-xs"
+                    :class="[
+                      'flex cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-xs transition-colors hover:bg-neutral-50 dark:hover:bg-neutral-800/60',
+                      isModelSelected(model.id) ? 'bg-surface-subtle/60 dark:bg-surface-dark/60' : '',
+                    ]"
                   >
-                    <span class="truncate font-mono text-[11px] text-neutral-800 dark:text-neutral-200">
-                      {{ model.id }}
+                    <span class="flex min-w-0 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        :checked="isModelSelected(model.id)"
+                        class="h-3.5 w-3.5 shrink-0 rounded border-neutral-300 accent-neutral-900 dark:border-neutral-600 dark:accent-white"
+                        @change="toggleModelSelection(model.id)"
+                      />
+                      <span class="truncate font-mono text-[11px] text-neutral-800 dark:text-neutral-200">
+                        {{ model.id }}
+                      </span>
                     </span>
                     <div class="flex shrink-0 items-center gap-1">
                       <span
@@ -569,7 +748,7 @@ watch(
                         {{ cap }}
                       </span>
                     </div>
-                  </div>
+                  </label>
                 </div>
               </div>
             </div>
@@ -616,15 +795,17 @@ watch(
               class="rounded-full bg-neutral-900 px-4 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50 dark:bg-white dark:text-neutral-900"
               @click="handleSave"
             >
-              {{
-                saving
-                  ? '保存中...'
-                  : !authStore.isAuthenticated
-                    ? '应用临时配置'
-                    : editingId
-                      ? '保存修改'
-                      : '加密保存并激活'
-              }}
+            {{
+              saving
+                ? '保存中...'
+                : !authStore.isAuthenticated
+                  ? '应用临时配置'
+                  : editingId
+                    ? '保存修改'
+                    : setAsActiveChat
+                      ? '加密保存并激活'
+                      : '加密保存'
+            }}
             </button>
           </div>
         </div>

@@ -42,6 +42,7 @@ export interface DiscoverModelsRequest {
   providerId?: number
   baseUrl?: string
   apiKey?: string
+  persistCache?: boolean
 }
 
 export interface DefaultFreeProviderVO {

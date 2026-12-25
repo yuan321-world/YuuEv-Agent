@@ -49,6 +49,7 @@ public class MapItineraryService {
     private final AmapService amapService;
     private final MapAgentService mapAgentService;
     private final ItineraryConstraintValidator validator;
+    private final ExtensionService extensionService;
     private final PythonEngineClient pythonEngineClient;
     private final MapSavedPlaceMapper savedPlaceMapper;
     private final MapItineraryMapper itineraryMapper;
@@ -59,6 +60,7 @@ public class MapItineraryService {
             AmapService amapService,
             MapAgentService mapAgentService,
             ItineraryConstraintValidator validator,
+            ExtensionService extensionService,
             PythonEngineClient pythonEngineClient,
             MapSavedPlaceMapper savedPlaceMapper,
             MapItineraryMapper itineraryMapper,
@@ -68,6 +70,7 @@ public class MapItineraryService {
         this.amapService = amapService;
         this.mapAgentService = mapAgentService;
         this.validator = validator;
+        this.extensionService = extensionService;
         this.pythonEngineClient = pythonEngineClient;
         this.savedPlaceMapper = savedPlaceMapper;
         this.itineraryMapper = itineraryMapper;
@@ -77,6 +80,9 @@ public class MapItineraryService {
 
     @Transactional
     public MapItineraryVO planAndSaveItinerary(Long userId, PlanItineraryRequest req) {
+        if (!extensionService.isPluginEnabled(userId, "amap_route")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用「高德路径规划与通勤矩阵」插件，请先重新启用");
+        }
         List<String> uniquePoiIds = new ArrayList<>(new LinkedHashSet<>(
                 req.getPoiIds().stream().map(String::trim).filter(s -> !s.isEmpty()).toList()
         ));

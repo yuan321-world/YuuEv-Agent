@@ -41,6 +41,9 @@ public class ChatStreamRequest {
 
     private boolean enableImageGen = false;
 
+    @Size(max = 16)
+    private String imageAspectRatio = "1:1";
+
     private List<String> skillCodes;
 
     @Data

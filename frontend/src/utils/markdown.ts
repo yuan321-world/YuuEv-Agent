@@ -24,7 +24,7 @@ function createMarkedInstance(enableCodePreview: boolean): Marked {
           ? hljs.highlight(text, { language: validLang }).value
           : hljs.highlightAuto(text).value
         const langClass = validLang ? ` language-${validLang}` : ''
-        const displayLang = cleanLang || 'code'
+        const displayLang = cleanLang || 'text'
         const runnableKind = enableCodePreview ? detectRunnableCodeKind(cleanLang, text) : null
         const previewBtn = runnableKind
           ? `<button type="button" class="code-preview-btn" data-preview-code="true" data-preview-lang="${runnableKind}">运行预览</button>`
@@ -36,7 +36,7 @@ function createMarkedInstance(enableCodePreview: boolean): Marked {
           `<span class="code-block-lang">${displayLang}</span>` +
           `<div class="code-block-actions">` +
           `${previewBtn}` +
-          `<button type="button" class="code-copy-btn" data-copy-code="true">复制代码</button>` +
+          `<button type="button" class="code-copy-btn" data-copy-code="true">复制</button>` +
           `</div>` +
           `</div>` +
           `<pre><code class="hljs${langClass}">${highlighted}</code></pre>` +

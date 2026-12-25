@@ -16,6 +16,8 @@ import com.yuuev.mapper.ChatSessionMapper;
 import com.yuuev.vo.ChatAttachmentVO;
 import com.yuuev.vo.ChatMessageVO;
 import com.yuuev.vo.ChatSessionVO;
+import com.yuuev.vo.ChatSourceVO;
+import com.yuuev.vo.GeneratedImageVO;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,9 +51,13 @@ public class ChatSessionService {
     );
     private static final Set<String> IMAGE_EXTENSIONS = Set.of("png", "jpg", "jpeg", "webp", "gif");
     private static final TypeReference<List<ChatAttachmentVO>> ATTACH_LIST_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<ChatSourceVO>> SOURCE_LIST_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<Long>> LONG_LIST_TYPE = new TypeReference<>() {};
 
     private final ChatSessionMapper sessionMapper;
     private final ChatMessageMapper messageMapper;
+    private final ImageService imageService;
+    private final ExtensionService extensionService;
     private final StringRedisTemplate redisTemplate;
     private final AppProperties properties;
     private final ObjectMapper objectMapper;
@@ -59,12 +65,16 @@ public class ChatSessionService {
     public ChatSessionService(
             ChatSessionMapper sessionMapper,
             ChatMessageMapper messageMapper,
+            ImageService imageService,
+            ExtensionService extensionService,
             StringRedisTemplate redisTemplate,
             AppProperties properties,
             ObjectMapper objectMapper
     ) {
         this.sessionMapper = sessionMapper;
         this.messageMapper = messageMapper;
+        this.imageService = imageService;
+        this.extensionService = extensionService;
         this.redisTemplate = redisTemplate;
         this.properties = properties;
         this.objectMapper = objectMapper;
@@ -165,6 +175,9 @@ public class ChatSessionService {
         boolean isText = TEXT_EXTENSIONS.contains(ext);
         if (!isImage && !isText) {
             throw new BizException(ErrorCode.BAD_REQUEST, "当前仅支持常见文本/代码文档及 PNG/JPG/WEBP 图片附件");
+        }
+        if (isImage && !extensionService.isPluginEnabled(userId, "vision_read")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用「视觉识图理解」插件，请先重新启用");
         }
 
         String fileId = UUID.randomUUID().toString().replace("-", "");
@@ -307,6 +320,10 @@ public class ChatSessionService {
     }
 
     private ChatMessageVO toMessageVO(ChatMessage entity) {
+        List<Long> imageIds = readImageIdsJson(entity.getImageIdsJson());
+        List<GeneratedImageVO> images = (imageService != null && !imageIds.isEmpty())
+                ? imageService.findByIdsForUser(entity.getUserId(), imageIds)
+                : List.of();
         return ChatMessageVO.builder()
                 .id(entity.getId())
                 .sessionId(entity.getSessionId())
@@ -314,10 +331,34 @@ public class ChatSessionService {
                 .content(entity.getContent())
                 .reasoningContent(entity.getReasoningContent())
                 .attachments(readAttachmentsJson(entity.getAttachmentsJson()))
+                .sources(readSourcesJson(entity.getSourcesJson()))
+                .images(images)
                 .promptTokens(entity.getPromptTokens())
                 .completionTokens(entity.getCompletionTokens())
                 .createdAt(entity.getCreatedAt())
                 .build();
+    }
+
+    private List<ChatSourceVO> readSourcesJson(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, SOURCE_LIST_TYPE);
+        } catch (JsonProcessingException ex) {
+            return List.of();
+        }
+    }
+
+    private List<Long> readImageIdsJson(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, LONG_LIST_TYPE);
+        } catch (JsonProcessingException ex) {
+            return List.of();
+        }
     }
 
     private List<ChatAttachmentVO> readAttachmentsJson(String json) {

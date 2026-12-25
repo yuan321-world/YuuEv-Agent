@@ -23,6 +23,19 @@ class AttachmentInput(BaseModel):
     image_data_url: str | None = None
 
 
+class SkillInput(BaseModel):
+    code: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(default="", max_length=128)
+    markdown: str = Field(default="", max_length=16000)
+
+
+class McpServerInput(BaseModel):
+    code: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(default="", max_length=128)
+    endpoint_url: str = Field(..., min_length=1, max_length=512)
+    headers: dict[str, str] = Field(default_factory=dict)
+
+
 class ChatStreamRequest(BaseModel):
     request_id: str = Field(..., min_length=1, max_length=128)
     provider_cfg: ProviderConfig
@@ -32,7 +45,8 @@ class ChatStreamRequest(BaseModel):
     preference_text: str | None = None
     attachments: list[AttachmentInput] = Field(default_factory=list)
     enabled_plugins: list[str] = Field(default_factory=list)
-    active_skills: list[str] = Field(default_factory=list)
+    active_skills: list[SkillInput | str] = Field(default_factory=list)
+    mcp_servers: list[McpServerInput] = Field(default_factory=list)
     enable_web_search: bool = False
     enable_image_gen: bool = False
 

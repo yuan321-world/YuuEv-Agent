@@ -5,6 +5,7 @@ import CodePreviewDrawer from '@/components/chat/CodePreviewDrawer.vue'
 import ReasoningEffortControl from '@/components/chat/ReasoningEffortControl.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore, type UiChatMessage } from '@/stores/chat'
+import { useExtensionStore } from '@/stores/extensions'
 import { useProviderStore } from '@/stores/provider'
 import type { HealthVO } from '@/types/api'
 import {
@@ -48,10 +49,13 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionLike
 const authStore = useAuthStore()
 const providerStore = useProviderStore()
 const chatStore = useChatStore()
+const extensionStore = useExtensionStore()
 
 const promptText = ref('')
 const modelPickerOpen = ref(false)
 const plusMenuOpen = ref(false)
+const skillPickerOpen = ref(false)
+const skillFilterQuery = ref('')
 const copiedMsgKey = ref<string | null>(null)
 const editingMsgKey = ref<string | null>(null)
 const editDraftText = ref('')
@@ -89,6 +93,23 @@ const canSend = computed(() => {
 const hasPendingImage = computed(() => {
   return chatStore.pendingAttachments.some((a) => a.isImage)
 })
+
+const filteredEnabledSkills = computed(() => {
+  const q = skillFilterQuery.value.trim().toLowerCase()
+  const list = extensionStore.enabledSkills
+  if (!q) return list
+  return list.filter(
+    (s) =>
+      s.code.toLowerCase().includes(q) ||
+      s.name.toLowerCase().includes(q) ||
+      (s.description ?? '').toLowerCase().includes(q)
+  )
+})
+
+const resolveSkillLabel = (code: string): string => {
+  const found = extensionStore.skills.find((s) => s.code === code)
+  return found ? `${found.name} (@${found.code})` : `@${code}`
+}
 
 const suggestedVisionModel = computed<{
   source: 'custom' | 'free'
@@ -325,6 +346,65 @@ const handleToggleTemporary = async (): Promise<void> => {
   await chatStore.toggleTemporaryMode()
 }
 
+const handleToggleWebSearch = (): void => {
+  plusMenuOpen.value = false
+  if (!chatStore.enableWebSearch && !extensionStore.isPluginEnabled('web_search')) {
+    chatStore.chatError = '你已在「插件与 Skill」中心停用联网实时检索插件，请先重新启用'
+    return
+  }
+  chatStore.enableWebSearch = !chatStore.enableWebSearch
+  if (chatStore.enableWebSearch) {
+    chatStore.enableImageGen = false
+  }
+}
+
+const handleOpenSkillPicker = (): void => {
+  plusMenuOpen.value = false
+  modelPickerOpen.value = false
+  skillFilterQuery.value = ''
+  skillPickerOpen.value = !skillPickerOpen.value
+  void extensionStore.ensureLoaded()
+}
+
+const handlePickSkill = (code: string): void => {
+  chatStore.toggleSkillCode(code)
+  // If user typed trailing "@keyword" to summon picker, clean it from prompt text
+  promptText.value = promptText.value.replace(/(?:^|\s)@[a-zA-Z0-9_\u4e00-\u9fa5-]*$/, (match) =>
+    match.startsWith(' ') ? ' ' : ''
+  )
+  skillPickerOpen.value = false
+  skillFilterQuery.value = ''
+}
+
+const handlePromptInput = (): void => {
+  const match = promptText.value.match(/(?:^|\s)@([a-zA-Z0-9_\u4e00-\u9fa5-]*)$/)
+  if (match) {
+    skillFilterQuery.value = match[1] ?? ''
+    skillPickerOpen.value = true
+    void extensionStore.ensureLoaded()
+  } else if (skillPickerOpen.value && skillFilterQuery.value !== '') {
+    skillPickerOpen.value = false
+    skillFilterQuery.value = ''
+  }
+}
+
+const handleToggleImageGen = (): void => {
+  plusMenuOpen.value = false
+  if (!authStore.isAuthenticated) {
+    chatStore.chatError = '对话生图与画廊同步需要先登录账号'
+    authStore.openModal('login')
+    return
+  }
+  if (!chatStore.enableImageGen && !extensionStore.isPluginEnabled('image_gen')) {
+    chatStore.chatError = '你已在「插件与 Skill」中心停用 AI 文生图插件，请先重新启用'
+    return
+  }
+  chatStore.enableImageGen = !chatStore.enableImageGen
+  if (chatStore.enableImageGen) {
+    chatStore.enableWebSearch = false
+  }
+}
+
 const copyMarkdown = async (msg: UiChatMessage): Promise<void> => {
   try {
     await navigator.clipboard.writeText(msg.content)
@@ -374,12 +454,12 @@ const handleMarkdownClick = async (
     await navigator.clipboard.writeText(rawCode)
     btn.textContent = '已复制'
     window.setTimeout(() => {
-      btn.textContent = '复制代码'
+      btn.textContent = '复制'
     }, 1800)
   } catch {
     btn.textContent = '复制失败'
     window.setTimeout(() => {
-      btn.textContent = '复制代码'
+      btn.textContent = '复制'
     }, 1800)
   }
 }
@@ -508,12 +588,21 @@ const closeMenusOnOutsideClick = (event: MouseEvent): void => {
   if (!target?.closest('[data-plus-menu]')) {
     plusMenuOpen.value = false
   }
+  if (!target?.closest('[data-skill-picker]')) {
+    skillPickerOpen.value = false
+  }
+}
+
+const handleInlineImageLoad = (): void => {
+  if (autoScrollPinned.value) {
+    void scrollToBottom(false, false)
+  }
 }
 
 watch(
   () => {
     const last = chatStore.messages[chatStore.messages.length - 1]
-    return `${chatStore.messages.length}:${last?.content.length ?? 0}:${last?.reasoningContent.length ?? 0}`
+    return `${chatStore.messages.length}:${last?.content.length ?? 0}:${last?.reasoningContent.length ?? 0}:${last?.images?.length ?? 0}`
   },
   () => {
     if (autoScrollPinned.value) {
@@ -551,6 +640,16 @@ onMounted(() => {
   initSpeechRecognition()
   window.addEventListener('click', closeMenusOnOutsideClick)
   window.addEventListener('keydown', handleGlobalKeydown)
+  if (chatStore.messages.length > 0) {
+    autoScrollPinned.value = true
+    void scrollToBottom(true, false).then(() => {
+      requestAnimationFrame(() => {
+        if (autoScrollPinned.value) {
+          void scrollToBottom(true, false)
+        }
+      })
+    })
+  }
 })
 
 onUnmounted(() => {
@@ -780,6 +879,36 @@ onUnmounted(() => {
                 <span>{{ chatStore.streamingStatusText || '正在生成回复...' }}</span>
               </div>
 
+              <!-- Generated Images Inside Assistant Message (Synced with Image Gallery) -->
+              <div
+                v-if="msg.images && msg.images.length > 0"
+                class="mb-2.5 flex flex-wrap gap-2.5"
+              >
+                <div
+                  v-for="img in msg.images"
+                  :key="img.imageId"
+                  class="group relative overflow-hidden rounded-2xl border border-neutral-200 bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900"
+                >
+                  <img
+                    :src="img.url"
+                    :alt="img.prompt || 'AI 生成图片'"
+                    class="max-h-80 max-w-[320px] cursor-zoom-in object-cover transition-opacity hover:opacity-95"
+                    @load="handleInlineImageLoad"
+                    @click="openLightbox(img.url, img.prompt || `${img.model} (${img.ratio})`)"
+                  />
+                  <div class="flex items-center justify-between gap-2 border-t border-neutral-200/80 px-2.5 py-1.5 text-[10px] text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+                    <span class="truncate font-mono">{{ img.model }} · {{ img.ratio }}</span>
+                    <a
+                      :href="img.url"
+                      :download="`yuuev_${img.imageId}.png`"
+                      class="shrink-0 font-medium text-neutral-700 hover:underline dark:text-neutral-200"
+                    >
+                      下载
+                    </a>
+                  </div>
+                </div>
+              </div>
+
               <!-- Rendered Markdown + KaTeX + Highlight (DOMPurify Sanitized) -->
               <div
                 v-if="msg.content"
@@ -787,6 +916,26 @@ onUnmounted(() => {
                 @click="handleMarkdownClick($event, msg)"
                 v-html="renderSafeMarkdown(msg.content, { enableCodePreview: true })"
               />
+
+              <!-- Clickable Web Search / Citation Sources -->
+              <div
+                v-if="msg.sources && msg.sources.length > 0"
+                class="mt-3 flex flex-wrap items-center gap-1.5"
+              >
+                <span class="text-[11px] text-neutral-400">参考来源：</span>
+                <a
+                  v-for="(src, sIdx) in msg.sources"
+                  :key="`${msg.key}_src_${sIdx}`"
+                  :href="src.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex max-w-[230px] items-center gap-1 rounded-full border border-neutral-200 bg-surface-subtle/70 px-2.5 py-0.5 text-[11px] text-neutral-600 transition-colors hover:border-neutral-400 hover:text-neutral-900 dark:border-neutral-700 dark:bg-surface-elevatedDark dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:text-white"
+                  :title="src.label"
+                >
+                  <span class="shrink-0 font-mono text-[10px] text-neutral-400">[{{ sIdx + 1 }}]</span>
+                  <span class="truncate">{{ src.label }}</span>
+                </a>
+              </div>
 
               <!-- Error or Stopped Badges -->
               <p
@@ -898,11 +1047,86 @@ onUnmounted(() => {
       @dragleave.self="isDragOverComposer = false"
       @drop.prevent="handleComposerDrop"
     >
-      <!-- Pending Attachments (Image Thumbnails + File Chips) & Temporary Mode Bar -->
+      <!-- Pending Attachments (Image Thumbnails + File Chips) & Mode Chips Bar -->
       <div
-        v-if="chatStore.pendingAttachments.length > 0 || chatStore.temporaryMode || chatStore.uploadingAttachment"
+        v-if="
+          chatStore.pendingAttachments.length > 0 ||
+          chatStore.temporaryMode ||
+          chatStore.enableWebSearch ||
+          chatStore.enableImageGen ||
+          chatStore.selectedSkillCodes.length > 0 ||
+          chatStore.uploadingAttachment
+        "
         class="mb-2 flex flex-wrap items-center gap-2 px-1"
       >
+        <span
+          v-if="chatStore.enableWebSearch"
+          class="inline-flex items-center gap-1.5 rounded-full border border-neutral-900 bg-neutral-900 px-2.5 py-0.5 text-[11px] text-white dark:border-neutral-200 dark:bg-white dark:text-neutral-900"
+        >
+          <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="2" y1="12" x2="22" y2="12" />
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+          </svg>
+          <span>联网搜索</span>
+          <button
+            type="button"
+            class="ml-0.5 opacity-80 hover:opacity-100"
+            title="关闭联网搜索"
+            @click="chatStore.enableWebSearch = false"
+          >
+            ×
+          </button>
+        </span>
+
+        <span
+          v-for="code in chatStore.selectedSkillCodes"
+          :key="`skill_${code}`"
+          class="inline-flex items-center gap-1 rounded-full border border-neutral-300 bg-surface-subtle px-2.5 py-0.5 text-[11px] text-neutral-800 dark:border-neutral-600 dark:bg-surface-dark dark:text-neutral-200"
+        >
+          <span class="font-mono text-[10px] text-neutral-500">@</span>
+          <span>{{ resolveSkillLabel(code) }}</span>
+          <button
+            type="button"
+            class="ml-0.5 text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
+            title="移除该技能"
+            @click="chatStore.removeSkillCode(code)"
+          >
+            ×
+          </button>
+        </span>
+
+        <span
+          v-if="chatStore.enableImageGen"
+          class="inline-flex items-center gap-1.5 rounded-full border border-neutral-900 bg-neutral-900 px-2.5 py-0.5 text-[11px] text-white dark:border-neutral-200 dark:bg-white dark:text-neutral-900"
+        >
+          <span>生成图片</span>
+          <span class="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-1 py-0.5 text-[10px] dark:bg-black/10">
+            <button
+              v-for="r in (['1:1', '16:9', '3:4'] as const)"
+              :key="r"
+              type="button"
+              :class="[
+                'rounded-full px-1.5 transition-colors',
+                chatStore.imageAspectRatio === r
+                  ? 'bg-white text-neutral-900 dark:bg-neutral-900 dark:text-white'
+                  : 'opacity-75 hover:opacity-100',
+              ]"
+              @click="chatStore.imageAspectRatio = r"
+            >
+              {{ r }}
+            </button>
+          </span>
+          <button
+            type="button"
+            class="ml-0.5 opacity-80 hover:opacity-100"
+            title="退出生图模式"
+            @click="chatStore.enableImageGen = false"
+          >
+            ×
+          </button>
+        </span>
+
         <span
           v-if="chatStore.temporaryMode"
           class="inline-flex items-center gap-1 rounded-full border border-neutral-300 bg-surface-subtle px-2.5 py-0.5 text-[11px] text-neutral-700 dark:border-neutral-600 dark:bg-surface-dark dark:text-neutral-200"
@@ -978,11 +1202,65 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <!-- Floating @Skill Picker Popover -->
+      <div
+        v-if="skillPickerOpen"
+        data-skill-picker
+        class="mb-2 rounded-2xl border border-neutral-200 bg-white p-1.5 shadow-md dark:border-neutral-700 dark:bg-surface-elevatedDark"
+      >
+        <div class="flex items-center justify-between px-2.5 py-1 text-[11px] text-neutral-400">
+          <span>选择要注入上下文的 SKILL.md 技能（输入 @ 可快捷召唤）</span>
+          <button
+            type="button"
+            class="text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+            @click="skillPickerOpen = false"
+          >
+            关闭
+          </button>
+        </div>
+        <div
+          v-if="filteredEnabledSkills.length === 0"
+          class="px-2.5 py-2 text-xs text-neutral-400"
+        >
+          暂无匹配的已启用技能，可在左侧「插件与 Skill」中启用或新建。
+        </div>
+        <div v-else class="max-h-44 space-y-0.5 overflow-y-auto">
+          <button
+            v-for="sk in filteredEnabledSkills"
+            :key="sk.id"
+            type="button"
+            class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            @click="handlePickSkill(sk.code)"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="font-medium text-neutral-900 dark:text-neutral-100">{{ sk.name }}</span>
+                <span class="font-mono text-[10px] text-neutral-400">@{{ sk.code }}</span>
+              </div>
+              <p v-if="sk.description" class="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                {{ sk.description }}
+              </p>
+            </div>
+            <span
+              :class="[
+                'shrink-0 rounded-full px-2 py-0.5 text-[10px]',
+                chatStore.selectedSkillCodes.includes(sk.code)
+                  ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
+                  : 'bg-neutral-100 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400',
+              ]"
+            >
+              {{ chatStore.selectedSkillCodes.includes(sk.code) ? '已选' : '选择' }}
+            </span>
+          </button>
+        </div>
+      </div>
+
       <textarea
         v-model="promptText"
         rows="2"
-        placeholder="输入问题，或直接 Ctrl+V 粘贴截图（Enter 发送，Shift + Enter 换行）..."
+        placeholder="输入问题，输入 @ 召唤 Skill，或 Ctrl+V 粘贴截图（Enter 发送，Shift + Enter 换行）..."
         class="w-full resize-none bg-transparent px-2 py-1 text-sm text-neutral-900 placeholder-neutral-400 focus:outline-none dark:text-neutral-100 dark:placeholder-neutral-500"
+        @input="handlePromptInput"
         @keydown="handleTextareaKeydown"
         @paste="handleTextareaPaste"
       />
@@ -1025,6 +1303,74 @@ onUnmounted(() => {
                   <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
                 </svg>
                 <span>上传文档或图片</span>
+              </button>
+
+              <button
+                type="button"
+                class="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                @click="handleToggleWebSearch"
+              >
+                <span class="flex items-center gap-2.5">
+                  <svg class="h-4 w-4 text-neutral-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10" />
+                    <line x1="2" y1="12" x2="22" y2="12" />
+                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                  </svg>
+                  <span>联网实时搜索</span>
+                </span>
+                <span
+                  :class="[
+                    'rounded-full px-1.5 py-0.5 text-[10px]',
+                    chatStore.enableWebSearch
+                      ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
+                      : 'bg-neutral-100 text-neutral-400 dark:bg-neutral-800',
+                  ]"
+                >
+                  {{ chatStore.enableWebSearch ? '开' : '关' }}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-skill-picker
+                class="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                @click.stop="handleOpenSkillPicker"
+              >
+                <span class="flex items-center gap-2.5">
+                  <svg class="h-4 w-4 text-neutral-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94" />
+                  </svg>
+                  <span>召唤 @Skill 技能</span>
+                </span>
+                <span class="text-[10px] text-neutral-400">
+                  {{ chatStore.selectedSkillCodes.length > 0 ? `${chatStore.selectedSkillCodes.length} 已选` : `${extensionStore.enabledSkills.length} 可用` }}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                @click="handleToggleImageGen"
+              >
+                <span class="flex items-center gap-2.5">
+                  <svg class="h-4 w-4 text-neutral-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <circle cx="8.5" cy="8.5" r="1.5" />
+                    <polyline points="21 15 16 10 5 21" />
+                  </svg>
+                  <span>生成图片（同步画廊）</span>
+                </span>
+                <span
+                  :class="[
+                    'rounded-full px-1.5 py-0.5 text-[10px]',
+                    chatStore.enableImageGen
+                      ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
+                      : 'bg-neutral-100 text-neutral-400 dark:bg-neutral-800',
+                  ]"
+                >
+                  {{ chatStore.enableImageGen ? '开' : '关' }}
+                </span>
               </button>
 
               <button

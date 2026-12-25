@@ -50,6 +50,7 @@ export interface SseImagePayload {
   url: string
   model: string
   ratio: string
+  prompt?: string
 }
 
 export interface SseDonePayload {

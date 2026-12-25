@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   deleteMapItinerary,
   fetchMapCities,
@@ -22,6 +23,7 @@ import {
 import MapItineraryPanel from '@/components/map/MapItineraryPanel.vue'
 import MapPlaceDetailPanel from '@/components/map/MapPlaceDetailPanel.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useExtensionStore } from '@/stores/extensions'
 import { useProviderStore } from '@/stores/provider'
 import { useThemeStore } from '@/stores/theme'
 import {
@@ -34,9 +36,18 @@ import {
   type AMapTileLayerInstance,
 } from '@/utils/amapLoader'
 
+const router = useRouter()
 const authStore = useAuthStore()
+const extensionStore = useExtensionStore()
 const providerStore = useProviderStore()
 const themeStore = useThemeStore()
+
+const amapPoiEnabled = computed(
+  () => !authStore.isAuthenticated || extensionStore.isPluginEnabled('amap_poi')
+)
+const amapRouteEnabled = computed(
+  () => !authStore.isAuthenticated || extensionStore.isPluginEnabled('amap_route')
+)
 
 const mapContainerRef = ref<HTMLElement | null>(null)
 const popularCities = ref<MapCityVO[]>([])
@@ -1198,10 +1209,18 @@ onUnmounted(() => {
         <!-- Discover List Tab -->
         <div v-if="panelTab === 'discover'" class="flex-1 overflow-y-auto p-3">
           <div
-            v-if="placesError"
-            class="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+            v-if="!amapPoiEnabled || placesError"
+            class="space-y-2 rounded-xl border border-amber-200 bg-amber-50/90 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
           >
-            {{ placesError }}
+            <p>{{ !amapPoiEnabled ? '你已在「插件与 Skill」中心停用「高德 POI 与实时天气」插件，重新启用后即可加载地图标点与探索分析。' : placesError }}</p>
+            <button
+              v-if="!amapPoiEnabled"
+              type="button"
+              class="rounded-full bg-neutral-900 px-3 py-1 text-[11px] font-medium text-white hover:opacity-90 dark:bg-white dark:text-neutral-900"
+              @click="router.push('/extensions')"
+            >
+              前往开启插件
+            </button>
           </div>
 
           <div
@@ -1425,7 +1444,7 @@ onUnmounted(() => {
 
             <button
               type="button"
-              :disabled="checkedPoiIds.length < 2 || planningRoute"
+              :disabled="!amapRouteEnabled || checkedPoiIds.length < 2 || planningRoute"
               class="flex w-full items-center justify-center gap-2 rounded-full bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-neutral-900"
               @click="handlePlanRoute"
             >
@@ -1436,11 +1455,13 @@ onUnmounted(() => {
               </svg>
               <span>
                 {{
-                  planningRoute
-                    ? '正在计算高德路径与硬约束校验...'
-                    : checkedPoiIds.length < 2
-                      ? `请再勾选 ${2 - checkedPoiIds.length} 个地点以串联路线`
-                      : `AI 串联路线（已选 ${checkedPoiIds.length} 处）`
+                  !amapRouteEnabled
+                    ? '路径规划插件已停用（请先前往扩展中心开启）'
+                    : planningRoute
+                      ? '正在计算高德路径与硬约束校验...'
+                      : checkedPoiIds.length < 2
+                        ? `请再勾选 ${2 - checkedPoiIds.length} 个地点以串联路线`
+                        : `AI 串联路线（已选 ${checkedPoiIds.length} 处）`
                 }}
               </span>
             </button>

@@ -62,6 +62,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/chat/stream", "/api/chat/stop/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/map/cities", "/api/map/places", "/api/map/places/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/map/places/*/explore", "/api/map/places/*/ask").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/images/*/file").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/extensions").permitAll()
                         .requestMatchers("/internal/java/**").permitAll()
                         .anyRequest().authenticated()
                 )

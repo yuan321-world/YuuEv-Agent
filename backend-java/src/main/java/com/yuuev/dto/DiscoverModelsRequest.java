@@ -13,4 +13,6 @@ public class DiscoverModelsRequest {
 
     @Size(max = 512, message = "API Key 最长 512 个字符")
     private String apiKey;
+
+    private Boolean persistCache;
 }

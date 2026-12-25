@@ -1,5 +1,6 @@
 import { apiRequest } from '@/api/http'
-import type { ReasoningEffort } from '@/types/api'
+import type { GeneratedImageVO } from '@/api/images'
+import type { ReasoningEffort, SseSourceItem } from '@/types/api'
 
 export interface ChatSessionVO {
   id: number
@@ -28,6 +29,8 @@ export interface ChatMessageVO {
   content: string
   reasoningContent: string | null
   attachments: ChatAttachmentVO[]
+  sources?: SseSourceItem[]
+  images?: GeneratedImageVO[]
   promptTokens: number
   completionTokens: number
   createdAt: string

@@ -4,15 +4,15 @@ import { useRoute, useRouter } from 'vue-router'
 import type { ChatSessionVO } from '@/api/chat'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
-import { useProviderStore } from '@/stores/provider'
+import { useExtensionStore } from '@/stores/extensions'
 import { useThemeStore } from '@/stores/theme'
 
 const route = useRoute()
 const router = useRouter()
 const themeStore = useThemeStore()
 const authStore = useAuthStore()
-const providerStore = useProviderStore()
 const chatStore = useChatStore()
+const extensionStore = useExtensionStore()
 
 const sidebarCollapsed = ref(false)
 const accountMenuOpen = ref(false)
@@ -35,6 +35,15 @@ const handleThemeToggle = (): void => {
 const handleLogout = async (): Promise<void> => {
   accountMenuOpen.value = false
   await authStore.logout()
+}
+
+const handleOpenPreference = (): void => {
+  accountMenuOpen.value = false
+  if (!authStore.isAuthenticated) {
+    authStore.openModal('login')
+    return
+  }
+  extensionStore.openPreferenceModal()
 }
 
 const handleNewChat = async (): Promise<void> => {
@@ -351,65 +360,128 @@ onUnmounted(() => {
       </div>
       <div v-else class="flex-1" />
 
-      <!-- Sidebar Footer: API Settings & Account -->
+      <!-- Sidebar Footer: Unified Account Entry + Sun/Moon Theme Toggle -->
       <div class="border-t border-neutral-200/80 p-2 dark:border-neutral-800">
-        <button
-          type="button"
-          class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm text-neutral-600 hover:bg-neutral-200/50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/70 dark:hover:text-neutral-100"
-          title="API 与模型设置"
-          @click="providerStore.openSettingsModal()"
-        >
-          <span class="flex min-w-0 items-center gap-3">
-            <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-            <span v-if="!sidebarCollapsed" class="truncate">API 设置</span>
-          </span>
-          <span
-            v-if="!sidebarCollapsed"
-            :class="[
-              'max-w-[92px] truncate rounded-full px-1.5 py-0.5 text-[10px]',
-              providerStore.hasConfiguredApi
-                ? 'bg-neutral-200/80 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
-                : 'text-neutral-400 dark:text-neutral-500',
-            ]"
-          >
-            {{ providerStore.activeProviderLabel }}
-          </span>
-        </button>
-
         <div
-          v-if="!sidebarCollapsed"
-          class="mt-1 flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-neutral-500 dark:text-neutral-400"
+          :class="[
+            'flex items-center gap-1',
+            sidebarCollapsed ? 'flex-col' : 'justify-between',
+          ]"
         >
-          <span class="truncate">{{ authStore.isAuthenticated ? authStore.user?.nickname : '游客模式' }}</span>
-          <span class="shrink-0 tabular-nums">{{ authStore.user?.totalTokens ?? 0 }} tok</span>
-        </div>
-      </div>
-    </aside>
-
-    <!-- Main Content Area -->
-    <div class="flex min-w-0 flex-1 flex-col">
-      <!-- Top Bar -->
-      <header class="flex h-14 shrink-0 items-center justify-between px-5">
-        <div class="flex min-w-0 items-center gap-2 text-sm font-medium text-neutral-700 dark:text-neutral-200">
-          <span class="truncate">
-            {{ route.name === 'chat' && chatStore.activeSession ? chatStore.activeSession.title : route.meta.title }}
-          </span>
-          <span
-            v-if="route.name === 'chat' && chatStore.temporaryMode"
-            class="shrink-0 rounded-full border border-neutral-300 px-2 py-0.5 text-[10px] font-normal text-neutral-600 dark:border-neutral-600 dark:text-neutral-300"
+          <!-- Authenticated Account Button + Upward Popover -->
+          <div
+            v-if="authStore.isAuthenticated"
+            :class="['relative', sidebarCollapsed ? '' : 'min-w-0 flex-1']"
+            data-account-menu
           >
-            无痕对话
-          </span>
-        </div>
+            <button
+              type="button"
+              :class="[
+                'flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-neutral-200/60 dark:hover:bg-neutral-800/80',
+                sidebarCollapsed ? 'justify-center' : 'justify-between',
+              ]"
+              :title="authStore.user?.nickname || '账户与偏好'"
+              @click="accountMenuOpen = !accountMenuOpen"
+            >
+              <span class="flex min-w-0 items-center gap-2.5">
+                <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-900 text-xs font-semibold text-white dark:bg-white dark:text-neutral-900">
+                  {{ (authStore.user?.nickname || authStore.user?.username || 'U').slice(0, 1).toUpperCase() }}
+                </span>
+                <span v-if="!sidebarCollapsed" class="min-w-0">
+                  <span class="block truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                    {{ authStore.user?.nickname }}
+                  </span>
+                  <span class="block truncate text-[10px] tabular-nums text-neutral-500 dark:text-neutral-400">
+                    {{ authStore.user?.totalTokens ?? 0 }} tok
+                  </span>
+                </span>
+              </span>
+            </button>
 
-        <div class="flex items-center gap-2">
-          <!-- Sun / Moon Theme Toggle -->
+            <!-- Upward Account Popover Menu -->
+            <div
+              v-if="accountMenuOpen"
+              class="absolute bottom-full left-0 z-40 mb-2 w-56 rounded-2xl border border-neutral-200 bg-white p-1.5 shadow-xl dark:border-neutral-700 dark:bg-surface-elevatedDark"
+            >
+              <div class="border-b border-neutral-100 px-2.5 py-2 dark:border-neutral-700/80">
+                <p class="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                  {{ authStore.user?.nickname }}
+                </p>
+                <p class="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                  {{ authStore.user?.email || '@' + authStore.user?.username }}
+                </p>
+              </div>
+
+              <div class="mt-1">
+                <button
+                  type="button"
+                  class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  @click="handleOpenPreference"
+                >
+                  <span class="flex items-center gap-2">
+                    <svg class="h-3.5 w-3.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.4 4.7-3.5 5.9V17a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2v-2.1C6.4 13.7 5 11.5 5 9a7 7 0 0 1 7-7z" />
+                      <line x1="9" y1="22" x2="15" y2="22" />
+                    </svg>
+                    <span>个人偏好记忆</span>
+                  </span>
+                  <span
+                    v-if="authStore.user?.preferenceText"
+                    class="h-1.5 w-1.5 shrink-0 rounded-full bg-neutral-900 dark:bg-neutral-100"
+                    title="已配置个人偏好记忆"
+                  />
+                </button>
+              </div>
+
+              <div class="mt-1 border-t border-neutral-100 pt-1 dark:border-neutral-700/80">
+                <button
+                  type="button"
+                  class="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                  @click="handleLogout"
+                >
+                  <span>退出登录</span>
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                    <polyline points="16 17 21 12 16 7" />
+                    <line x1="21" y1="12" x2="9" y2="12" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Guest Bottom-Left Login Row -->
+          <button
+            v-else
+            type="button"
+            :class="[
+              'flex items-center gap-2 rounded-xl px-2 py-2 text-left text-xs text-neutral-600 transition-colors hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800/80 dark:hover:text-white',
+              sidebarCollapsed ? 'justify-center' : 'min-w-0 flex-1 justify-between',
+            ]"
+            title="登录账号"
+            @click="authStore.openModal('login')"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-neutral-300 text-neutral-500 dark:border-neutral-600 dark:text-neutral-400">
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                  <circle cx="12" cy="7" r="4" />
+                </svg>
+              </span>
+              <span v-if="!sidebarCollapsed" class="truncate font-medium">游客模式</span>
+            </span>
+            <span
+              v-if="!sidebarCollapsed"
+              class="shrink-0 rounded-full bg-neutral-900 px-2.5 py-0.5 text-[11px] font-medium text-white dark:bg-white dark:text-neutral-900"
+            >
+              登录
+            </span>
+          </button>
+
+          <!-- Sun / Moon Theme Toggle (Bottom-Left) -->
           <button
             type="button"
-            class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-neutral-600 transition-colors hover:border-neutral-200 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-white"
+            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-neutral-600 transition-colors hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800/80 dark:hover:text-white"
             :title="themeStore.resolvedTheme === 'dark' ? '切换浅色模式' : '切换深色模式'"
             @click="handleThemeToggle"
           >
@@ -446,50 +518,30 @@ onUnmounted(() => {
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
             </svg>
           </button>
+        </div>
+      </div>
+    </aside>
 
-          <!-- Authenticated Account Popover -->
-          <div v-if="authStore.isAuthenticated" class="relative" data-account-menu>
-            <button
-              type="button"
-              class="flex items-center gap-2 rounded-full border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-800 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-100 dark:hover:bg-neutral-800"
-              @click="accountMenuOpen = !accountMenuOpen"
-            >
-              <span class="inline-flex h-5 w-5 items-center justify-center rounded-full bg-neutral-900 text-[11px] font-semibold text-white dark:bg-white dark:text-neutral-900">
-                {{ (authStore.user?.nickname || authStore.user?.username || 'U').slice(0, 1).toUpperCase() }}
-              </span>
-              <span class="max-w-[96px] truncate">{{ authStore.user?.nickname }}</span>
-            </button>
+    <!-- Main Content Area -->
+    <div class="flex min-w-0 flex-1 flex-col">
+      <!-- Top Bar -->
+      <header class="flex h-14 shrink-0 items-center justify-between px-5">
+        <div class="flex min-w-0 items-center gap-2 text-sm font-medium text-neutral-700 dark:text-neutral-200">
+          <span class="truncate">
+            {{ route.name === 'chat' && chatStore.activeSession ? chatStore.activeSession.title : route.meta.title }}
+          </span>
+          <span
+            v-if="route.name === 'chat' && chatStore.temporaryMode"
+            class="shrink-0 rounded-full border border-neutral-300 px-2 py-0.5 text-[10px] font-normal text-neutral-600 dark:border-neutral-600 dark:text-neutral-300"
+          >
+            无痕对话
+          </span>
+        </div>
 
-            <div
-              v-if="accountMenuOpen"
-              class="absolute right-0 mt-2 w-56 rounded-xl border border-neutral-200 bg-white p-2 shadow-lg dark:border-neutral-700 dark:bg-surface-elevatedDark"
-            >
-              <div class="border-b border-neutral-100 px-2.5 py-2 dark:border-neutral-700/80">
-                <p class="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
-                  {{ authStore.user?.nickname }}
-                </p>
-                <p class="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
-                  {{ authStore.user?.email || '@' + authStore.user?.username }}
-                </p>
-              </div>
-              <button
-                type="button"
-                class="mt-1 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
-                @click="handleLogout"
-              >
-                <span>退出登录</span>
-                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                  <polyline points="16 17 21 12 16 7" />
-                  <line x1="21" y1="12" x2="9" y2="12" />
-                </svg>
-              </button>
-            </div>
-          </div>
-
-          <!-- Guest Login Button -->
+        <div class="flex items-center gap-2">
+          <!-- Guest Login Button (Top-Right stays clean when signed in) -->
           <button
-            v-else
+            v-if="!authStore.isAuthenticated"
             type="button"
             class="rounded-full bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-neutral-900"
             @click="authStore.openModal('login')"

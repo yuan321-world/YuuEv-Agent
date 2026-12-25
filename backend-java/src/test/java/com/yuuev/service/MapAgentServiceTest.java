@@ -33,6 +33,7 @@ class MapAgentServiceTest {
     private AmapService amapService;
     private UserApiProviderService apiProviderService;
     private FreeDefaultProviderService freeDefaultProviderService;
+    private ExtensionService extensionService;
     private SysUserMapper sysUserMapper;
     private PythonEngineClient pythonEngineClient;
     private StringRedisTemplate redisTemplate;
@@ -45,6 +46,8 @@ class MapAgentServiceTest {
     void setUp() {
         amapService = mock(AmapService.class);
         apiProviderService = mock(UserApiProviderService.class);
+        extensionService = mock(ExtensionService.class);
+        when(extensionService.isPluginEnabled(any(), anyString())).thenReturn(true);
         sysUserMapper = mock(SysUserMapper.class);
         pythonEngineClient = mock(PythonEngineClient.class);
         redisTemplate = mock(StringRedisTemplate.class);
@@ -61,6 +64,7 @@ class MapAgentServiceTest {
                 amapService,
                 apiProviderService,
                 freeDefaultProviderService,
+                extensionService,
                 sysUserMapper,
                 pythonEngineClient,
                 redisTemplate,

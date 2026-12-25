@@ -37,6 +37,8 @@ class ChatStreamServiceTest {
     private SysUserMapper sysUserMapper;
     private UserApiProviderService apiProviderService;
     private FreeDefaultProviderService freeDefaultProviderService;
+    private ImageService imageService;
+    private ExtensionService extensionService;
     private PythonEngineClient pythonEngineClient;
     private StringRedisTemplate redisTemplate;
     private ValueOperations<String, String> valueOps;
@@ -50,6 +52,16 @@ class ChatStreamServiceTest {
         messageMapper = mock(ChatMessageMapper.class);
         sysUserMapper = mock(SysUserMapper.class);
         apiProviderService = mock(UserApiProviderService.class);
+        imageService = mock(ImageService.class);
+        extensionService = mock(ExtensionService.class);
+        when(extensionService.isPluginEnabled(any(), anyString())).thenReturn(true);
+        when(extensionService.resolveActiveChatExtensions(any(), any())).thenReturn(
+                new ExtensionService.ActiveChatExtensions(
+                        java.util.List.of("amap_poi", "amap_route", "web_search", "image_gen", "vision_read"),
+                        java.util.List.of(),
+                        java.util.List.of()
+                )
+        );
         pythonEngineClient = mock(PythonEngineClient.class);
         redisTemplate = mock(StringRedisTemplate.class);
         valueOps = mock(ValueOperations.class);
@@ -64,7 +76,7 @@ class ChatStreamServiceTest {
 
         ObjectMapper objectMapper = new ObjectMapper();
         freeDefaultProviderService = new FreeDefaultProviderService(props);
-        chatSessionService = new ChatSessionService(sessionMapper, messageMapper, redisTemplate, props, objectMapper);
+        chatSessionService = new ChatSessionService(sessionMapper, messageMapper, imageService, extensionService, redisTemplate, props, objectMapper);
         chatStreamService = new ChatStreamService(
                 chatSessionService,
                 sessionMapper,
@@ -72,6 +84,8 @@ class ChatStreamServiceTest {
                 sysUserMapper,
                 apiProviderService,
                 freeDefaultProviderService,
+                imageService,
+                extensionService,
                 pythonEngineClient,
                 redisTemplate,
                 props,
@@ -132,5 +146,19 @@ class ChatStreamServiceTest {
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode())
                 .isEqualTo(ErrorCode.FORBIDDEN);
+    }
+
+    @Test
+    void disabledWebSearchPluginRejectsWebSearchRequest() {
+        when(extensionService.isPluginEnabled(7L, "web_search")).thenReturn(false);
+
+        ChatStreamRequest req = new ChatStreamRequest();
+        req.setContent("今日热点新闻");
+        req.setEnableWebSearch(true);
+
+        assertThatThrownBy(() -> chatStreamService.startStream(7L, "127.0.0.1", req))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode())
+                .isEqualTo(ErrorCode.BAD_REQUEST);
     }
 }
