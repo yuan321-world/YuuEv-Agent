@@ -98,7 +98,7 @@ def format_skills_prompt(skills: list[SkillInput]) -> str:
         if not md:
             blocks.append(f"- 遵循已激活技能 `@{sk.code}`（{sk.name or sk.code}）的专业规范。")
             continue
-        blocks.append(f"### [已激活技能 @{sk.code} · {sk.name or sk.code}]\n{md[:4000]}")
+        blocks.append(f"### [已激活技能 @{sk.code} · {sk.name or sk.code}]\n{md[:12000]}")
     if not blocks:
         return ""
     return (
@@ -263,6 +263,59 @@ async def probe_mcp_server(
     return McpProbeResponse(reachable=False, error=last_error)
 
 
+async def _call_mcp_with_session_fallback(
+    client: httpx.AsyncClient,
+    endpoint_url: str,
+    headers: dict[str, str],
+    method: str,
+    params: dict[str, Any],
+    req_id: int,
+    timeout_sec: float,
+) -> tuple[dict[str, Any] | None, str | None]:
+    payload, _, err = await _post_mcp_jsonrpc(
+        client,
+        endpoint_url,
+        headers,
+        method,
+        params,
+        req_id=req_id,
+        timeout_sec=timeout_sec,
+    )
+    if payload is not None:
+        return payload, None
+
+    # Fallback for stateful Streamable HTTP MCP servers requiring initialize + Mcp-Session-Id
+    init_payload, session_id, init_err = await _post_mcp_jsonrpc(
+        client,
+        endpoint_url,
+        headers,
+        "initialize",
+        {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "YuuEv", "version": "1.0.0"},
+        },
+        req_id=req_id + 100,
+        timeout_sec=min(timeout_sec, 6.0),
+    )
+    if init_payload is None and not session_id:
+        return None, err or init_err
+
+    call_headers = dict(headers or {})
+    if session_id:
+        call_headers["Mcp-Session-Id"] = session_id
+    retry_payload, _, retry_err = await _post_mcp_jsonrpc(
+        client,
+        endpoint_url,
+        call_headers,
+        method,
+        params,
+        req_id=req_id + 101,
+        timeout_sec=timeout_sec,
+    )
+    return retry_payload, retry_err
+
+
 async def fetch_mcp_openai_tools(
     http_client: httpx.AsyncClient,
     mcp_servers: list[McpServerInput],
@@ -286,14 +339,14 @@ async def fetch_mcp_openai_tools(
             clients = _select_clients(cache_key, http_client, direct_http_client)
             for client in clients:
                 try:
-                    payload, _, _ = await _post_mcp_jsonrpc(
+                    payload, _ = await _call_mcp_with_session_fallback(
                         client,
                         cache_key,
                         server.headers,
                         "tools/list",
                         {},
                         req_id=10,
-                        timeout_sec=3.5,
+                        timeout_sec=4.5,
                     )
                     if payload and isinstance(payload.get("result"), dict):
                         items = payload["result"].get("tools")
@@ -336,7 +389,7 @@ async def invoke_mcp_tool(
     clients = _select_clients(url, http_client, direct_http_client)
     for client in clients:
         try:
-            payload, _, err = await _post_mcp_jsonrpc(
+            payload, err = await _call_mcp_with_session_fallback(
                 client,
                 url,
                 server.headers,

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { fetchSystemHealth } from '@/api/health'
+import BrowserLiveDrawer from '@/components/chat/BrowserLiveDrawer.vue'
 import CodePreviewDrawer from '@/components/chat/CodePreviewDrawer.vue'
 import ReasoningEffortControl from '@/components/chat/ReasoningEffortControl.vue'
+import YuuEvOrb from '@/components/chat/YuuEvOrb.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore, type UiChatMessage } from '@/stores/chat'
 import { useExtensionStore } from '@/stores/extensions'
 import { useProviderStore } from '@/stores/provider'
-import type { HealthVO } from '@/types/api'
 import {
   buildArtifactFromCodeBlock,
   extractLatestRunnableArtifact,
@@ -56,26 +56,39 @@ const modelPickerOpen = ref(false)
 const plusMenuOpen = ref(false)
 const skillPickerOpen = ref(false)
 const skillFilterQuery = ref('')
+const slashMenuDismissed = ref(false)
+const slashActiveIndex = ref(0)
+const slashNotice = ref<string | null>(null)
+const summaryExpanded = ref(false)
+let slashNoticeTimer: number | null = null
 const copiedMsgKey = ref<string | null>(null)
 const editingMsgKey = ref<string | null>(null)
 const editDraftText = ref('')
 const lightboxImage = ref<{ src: string; name: string } | null>(null)
 const activePreview = ref<CodePreviewArtifact | null>(null)
 const previewWidthPx = ref(520)
+const browserWidthPx = ref(540)
 const messagesContainerRef = ref<HTMLElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const autoScrollPinned = ref(true)
 let lastScrollTop = 0
 let programmaticScroll = false
 
-const health = ref<HealthVO | null>(null)
-const healthLoading = ref(false)
-const healthError = ref<string | null>(null)
+const composerFocused = ref(false)
+const typingPulse = ref(0)
 
 // Web Speech API state
 const speechSupported = ref(false)
 const speechListening = ref(false)
 let speechRecognition: SpeechRecognitionLike | null = null
+
+const isEmptyWelcome = computed(
+  () => chatStore.messages.length === 0 && !chatStore.messagesLoading
+)
+
+const orbActive = computed(
+  () => composerFocused.value || speechListening.value || promptText.value.trim().length > 0
+)
 
 const reasoningDisabled = computed(() => !providerStore.selectedModelSupportsReasoning)
 
@@ -88,6 +101,79 @@ const canSend = computed(() => {
     (promptText.value.trim().length > 0 || chatStore.pendingAttachments.length > 0) &&
     !chatStore.uploadingAttachment
   )
+})
+
+interface SlashCommandDef {
+  command: '/compact' | '/browser' | '/memory' | '/new'
+  label: string
+  description: string
+  hint?: string
+}
+
+const SLASH_COMMANDS: SlashCommandDef[] = [
+  {
+    command: '/compact',
+    label: '压缩当前对话上下文',
+    description: '将较早消息滚动压缩为摘要并保留最近原文，可空格追加重点说明',
+    hint: '可附重点',
+  },
+  {
+    command: '/browser',
+    label: '切换浏览器自主操控模式',
+    description: '启用无头浏览器自动搜索与浏览网页，右侧实时直播操作画面（上限 12 步）',
+    hint: '必应中文',
+  },
+  {
+    command: '/memory',
+    label: '打开个人记忆库',
+    description: '管理跨会话长期记忆条目、偏好指令与历史检索开关',
+  },
+  {
+    command: '/new',
+    label: '开启新对话',
+    description: '清空当前消息流并开始一段全新对话',
+  },
+]
+
+const slashMatch = computed(() => {
+  if (promptText.value.includes('\n')) return null
+  return promptText.value.match(/^\/([a-z]*)$/i)
+})
+
+const filteredSlashCommands = computed(() => {
+  if (!slashMatch.value) return []
+  const q = (slashMatch.value[1] ?? '').toLowerCase()
+  return SLASH_COMMANDS.filter((c) => c.command.slice(1).startsWith(q))
+})
+
+const slashMenuOpen = computed(
+  () => !slashMenuDismissed.value && slashMatch.value !== null && filteredSlashCommands.value.length > 0
+)
+
+const activeContextSummary = computed(() => {
+  if (chatStore.temporaryMode) return ''
+  return chatStore.activeSession?.contextSummary?.trim() ?? ''
+})
+
+const compressionBoundaryIndex = computed(() => {
+  if (!activeContextSummary.value) return -1
+  const boundaryId = chatStore.activeSession?.summaryUntilMsgId ?? 0
+  if (boundaryId <= 0) return -1
+  let lastIdx = -1
+  for (let i = 0; i < chatStore.messages.length; i++) {
+    const msgId = chatStore.messages[i]?.id
+    if (msgId !== undefined && msgId <= boundaryId) {
+      lastIdx = i
+    }
+  }
+  return lastIdx
+})
+
+const activeBrowserFrames = computed(() => {
+  const key = chatStore.activeBrowserMessageKey
+  if (!key) return []
+  const msg = chatStore.messages.find((m) => m.key === key)
+  return msg?.browserFrames ?? []
 })
 
 const hasPendingImage = computed(() => {
@@ -210,19 +296,6 @@ const handleComposerDrop = async (event: DragEvent): Promise<void> => {
   }
 }
 
-const loadHealth = async (): Promise<void> => {
-  healthLoading.value = true
-  healthError.value = null
-  try {
-    health.value = await fetchSystemHealth()
-  } catch (err: unknown) {
-    health.value = null
-    healthError.value = err instanceof Error ? err.message : '无法连接后端服务'
-  } finally {
-    healthLoading.value = false
-  }
-}
-
 const isNearBottom = (el: HTMLElement): boolean => {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= 72
 }
@@ -274,12 +347,132 @@ const scrollToBottom = async (force = false, smooth = false): Promise<void> => {
   }
 }
 
+const showSlashNotice = (text: string, autoClearMs = 5000): void => {
+  slashNotice.value = text
+  if (slashNoticeTimer !== null) {
+    window.clearTimeout(slashNoticeTimer)
+    slashNoticeTimer = null
+  }
+  if (autoClearMs > 0) {
+    slashNoticeTimer = window.setTimeout(() => {
+      slashNotice.value = null
+      slashNoticeTimer = null
+    }, autoClearMs)
+  }
+}
+
+const executeSlashCommand = async (
+  command: '/compact' | '/browser' | '/memory' | '/new',
+  focusArg = ''
+): Promise<void> => {
+  slashMenuDismissed.value = true
+  chatStore.chatError = null
+
+  if (command === '/browser') {
+    promptText.value = ''
+    handleToggleBrowserUse()
+    if (chatStore.enableBrowserUse) {
+      showSlashNotice('已开启「浏览器自主操控」模式，直接输入任务即可在右侧实时观摩浏览器操作', 4500)
+    }
+    return
+  }
+
+  if (command === '/new') {
+    promptText.value = ''
+    summaryExpanded.value = false
+    await chatStore.startNewChat(false)
+    return
+  }
+
+  if (command === '/memory') {
+    promptText.value = ''
+    if (!authStore.isAuthenticated) {
+      authStore.openModal('login')
+      return
+    }
+    extensionStore.openPreferenceModal()
+    return
+  }
+
+  // /compact
+  if (!authStore.isAuthenticated) {
+    promptText.value = ''
+    chatStore.chatError = '上下文压缩仅支持登录后保存的会话，请先登录账号'
+    authStore.openModal('login')
+    return
+  }
+  if (chatStore.temporaryMode) {
+    promptText.value = ''
+    chatStore.chatError = '无痕临时对话不落库，暂不支持上下文压缩'
+    return
+  }
+  if (chatStore.streaming) {
+    chatStore.chatError = '请等待当前 AI 回复完成后再执行 /compact 压缩'
+    return
+  }
+  if (chatStore.activeSessionId === null || chatStore.messages.length < 4) {
+    promptText.value = ''
+    chatStore.chatError = '当前对话消息较少（至少需要 4 条消息），暂无需压缩'
+    return
+  }
+
+  promptText.value = ''
+  const trimmedFocus = focusArg.trim()
+  showSlashNotice(
+    trimmedFocus
+      ? `正在按「${trimmedFocus}」压缩较早对话上下文...`
+      : '正在压缩较早对话上下文，请稍候...',
+    0
+  )
+  try {
+    const res = await chatStore.compressActiveSession(trimmedFocus || undefined)
+    if (!res) {
+      slashNotice.value = null
+      return
+    }
+    showSlashNotice(res.message, 6000)
+    if (res.compressed) {
+      summaryExpanded.value = true
+    }
+  } catch (err: unknown) {
+    slashNotice.value = null
+    chatStore.chatError = err instanceof Error ? err.message : '上下文压缩失败，请稍后重试'
+  }
+}
+
+const tryHandleSlashInput = async (rawText: string): Promise<boolean> => {
+  const trimmed = rawText.trim()
+  if (!trimmed.startsWith('/')) return false
+
+  const compactMatch = trimmed.match(/^\/compact(?:\s+([\s\S]+))?$/i)
+  if (compactMatch) {
+    await executeSlashCommand('/compact', compactMatch[1] ?? '')
+    return true
+  }
+  if (/^\/browser\s*$/i.test(trimmed)) {
+    await executeSlashCommand('/browser')
+    return true
+  }
+  if (/^\/memory\s*$/i.test(trimmed)) {
+    await executeSlashCommand('/memory')
+    return true
+  }
+  if (/^\/new\s*$/i.test(trimmed)) {
+    await executeSlashCommand('/new')
+    return true
+  }
+  return false
+}
+
 const handleSend = async (): Promise<void> => {
   if (!canSend.value) return
   if (speechListening.value) {
     speechRecognition?.stop()
   }
   const text = promptText.value
+  if (chatStore.pendingAttachments.length === 0 && (await tryHandleSlashInput(text))) {
+    return
+  }
   autoScrollPinned.value = true
   await chatStore.sendMessage(text, undefined, () => {
     promptText.value = ''
@@ -287,6 +480,41 @@ const handleSend = async (): Promise<void> => {
 }
 
 const handleTextareaKeydown = (event: KeyboardEvent): void => {
+  if (slashMenuOpen.value && !event.isComposing) {
+    const list = filteredSlashCommands.value
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      slashActiveIndex.value = (slashActiveIndex.value + 1) % list.length
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      slashActiveIndex.value = (slashActiveIndex.value - 1 + list.length) % list.length
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      slashMenuDismissed.value = true
+      return
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      const chosen = list[slashActiveIndex.value] ?? list[0]
+      if (chosen) {
+        promptText.value = chosen.command === '/compact' ? '/compact ' : chosen.command
+        slashMenuDismissed.value = chosen.command !== '/compact'
+      }
+      return
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      const chosen = list[slashActiveIndex.value] ?? list[0]
+      if (chosen) {
+        void executeSlashCommand(chosen.command)
+      }
+      return
+    }
+  }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
     void handleSend()
@@ -355,15 +583,28 @@ const handleToggleWebSearch = (): void => {
   chatStore.enableWebSearch = !chatStore.enableWebSearch
   if (chatStore.enableWebSearch) {
     chatStore.enableImageGen = false
+    chatStore.enableBrowserUse = false
   }
 }
 
-const handleOpenSkillPicker = (): void => {
+const handleToggleBrowserUse = (): void => {
   plusMenuOpen.value = false
-  modelPickerOpen.value = false
-  skillFilterQuery.value = ''
-  skillPickerOpen.value = !skillPickerOpen.value
-  void extensionStore.ensureLoaded()
+  if (!chatStore.enableBrowserUse) {
+    if (!authStore.isAuthenticated) {
+      chatStore.chatError = '浏览器自主操控模式需要先登录账号'
+      authStore.openModal('login')
+      return
+    }
+    if (!extensionStore.isPluginEnabled('browser_use')) {
+      chatStore.chatError = '你已在「插件与 Skill」中心停用「浏览器自主操作」插件，请先重新启用'
+      return
+    }
+  }
+  chatStore.enableBrowserUse = !chatStore.enableBrowserUse
+  if (chatStore.enableBrowserUse) {
+    chatStore.enableWebSearch = false
+    chatStore.enableImageGen = false
+  }
 }
 
 const handlePickSkill = (code: string): void => {
@@ -377,6 +618,9 @@ const handlePickSkill = (code: string): void => {
 }
 
 const handlePromptInput = (): void => {
+  typingPulse.value += 1
+  slashMenuDismissed.value = false
+  slashActiveIndex.value = 0
   const match = promptText.value.match(/(?:^|\s)@([a-zA-Z0-9_\u4e00-\u9fa5-]*)$/)
   if (match) {
     skillFilterQuery.value = match[1] ?? ''
@@ -402,6 +646,8 @@ const handleToggleImageGen = (): void => {
   chatStore.enableImageGen = !chatStore.enableImageGen
   if (chatStore.enableImageGen) {
     chatStore.enableWebSearch = false
+    chatStore.enableBrowserUse = false
+    void chatStore.loadAvailableImageModels()
   }
 }
 
@@ -442,6 +688,7 @@ const handleMarkdownClick = async (
       messageKey: msg.key,
       blockIndex,
     })
+    chatStore.closeBrowserDrawer()
     return
   }
 
@@ -612,9 +859,20 @@ watch(
 )
 
 watch(
+  () => chatStore.activeBrowserMessageKey,
+  (nextKey) => {
+    if (nextKey) {
+      activePreview.value = null
+    }
+  }
+)
+
+watch(
   () => chatStore.activeSessionId,
   () => {
     activePreview.value = null
+    summaryExpanded.value = false
+    slashNotice.value = null
     autoScrollPinned.value = true
     void scrollToBottom(true, false)
   }
@@ -636,10 +894,12 @@ watch(
 )
 
 onMounted(() => {
-  void loadHealth()
   initSpeechRecognition()
   window.addEventListener('click', closeMenusOnOutsideClick)
   window.addEventListener('keydown', handleGlobalKeydown)
+  if (chatStore.enableImageGen && authStore.isAuthenticated) {
+    void chatStore.loadAvailableImageModels?.()
+  }
   if (chatStore.messages.length > 0) {
     autoScrollPinned.value = true
     void scrollToBottom(true, false).then(() => {
@@ -655,6 +915,9 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('click', closeMenusOnOutsideClick)
   window.removeEventListener('keydown', handleGlobalKeydown)
+  if (slashNoticeTimer !== null) {
+    window.clearTimeout(slashNoticeTimer)
+  }
   if (speechListening.value) {
     speechRecognition?.stop()
   }
@@ -664,68 +927,34 @@ onUnmounted(() => {
 <template>
   <div class="flex h-full w-full overflow-hidden">
     <div class="h-full min-w-0 flex-1">
-      <div class="mx-auto flex h-full max-w-3xl flex-col px-4 pb-6 pt-2 sm:px-6">
-    <!-- Conversation Stream OR Welcome Empty State -->
-    <div class="relative min-h-0 flex-1">
+      <div
+        :class="[
+          'mx-auto flex h-full max-w-3xl flex-col px-4 sm:px-6',
+          isEmptyWelcome ? 'justify-center pb-14 pt-4' : 'pb-6 pt-2',
+        ]"
+      >
+    <!-- Centered Minimalist Welcome Hero (Empty State Only) -->
+    <div
+      v-if="isEmptyWelcome"
+      class="mb-7 flex flex-col items-center text-center"
+    >
+      <YuuEvOrb :active="orbActive" :typing-pulse="typingPulse" />
+      <h1 class="mt-2 text-2xl font-medium tracking-tight text-neutral-900 dark:text-neutral-100 sm:text-[26px]">
+        今天想探索哪里，或聊聊什么？
+      </h1>
+    </div>
+
+    <!-- Conversation Stream -->
+    <div v-else class="relative min-h-0 flex-1">
       <div
         ref="messagesContainerRef"
         class="h-full overflow-y-auto px-1 py-4"
         @scroll.passive="handleMessagesScroll"
         @wheel.passive="handleMessagesWheel"
       >
-      <!-- Empty Welcome View -->
-      <div
-        v-if="chatStore.messages.length === 0 && !chatStore.messagesLoading"
-        class="flex h-full flex-col items-center justify-center text-center"
-      >
-        <h1 class="text-2xl font-medium tracking-tight text-neutral-900 dark:text-neutral-100">
-          今天想探索哪里，或聊聊什么？
-        </h1>
-        <p class="mt-2 text-sm text-neutral-500 dark:text-neutral-400">
-          极简对话 · 交互式地图探索 · 插件化多智能体工作台
-        </p>
-
-        <!-- Minimalist System Health Pill -->
-        <div class="mt-7 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-neutral-200/80 bg-surface-subtle/70 px-3.5 py-1.5 text-[11px] text-neutral-600 dark:border-neutral-800 dark:bg-surface-elevatedDark/50 dark:text-neutral-300">
-          <template v-if="health">
-            <span>MySQL {{ health.mysql.status }}</span>
-            <span class="text-neutral-300 dark:text-neutral-600">·</span>
-            <span>Redis {{ health.redis.status }}</span>
-            <span class="text-neutral-300 dark:text-neutral-600">·</span>
-            <span>Python {{ health.pythonEngine.status }}</span>
-          </template>
-          <span v-else-if="healthError">{{ healthError }}</span>
-          <span v-else>正在检测三端服务...</span>
-
-          <button
-            type="button"
-            class="ml-1 text-neutral-400 underline-offset-2 hover:text-neutral-800 hover:underline dark:hover:text-neutral-100"
-            :disabled="healthLoading"
-            @click="loadHealth"
-          >
-            {{ healthLoading ? '检测中' : '刷新' }}
-          </button>
-        </div>
-
-        <p
-          v-if="!providerStore.hasConfiguredApi"
-          class="mt-4 text-xs text-neutral-500 dark:text-neutral-400"
-        >
-          当前尚未配置模型，点击左下角
-          <button
-            type="button"
-            class="font-medium text-neutral-800 underline underline-offset-2 dark:text-neutral-200"
-            @click="providerStore.openSettingsModal()"
-          >
-            API 设置
-          </button>
-          接入智谱 / 硅基流动 / DeepSeek 等任意 OpenAI 兼容服务商，或在 `.env` 填入免费 Key 后开箱直聊。
-        </p>
-      </div>
-
       <!-- Loading Session Messages -->
       <div
-        v-else-if="chatStore.messagesLoading"
+        v-if="chatStore.messagesLoading"
         class="flex h-full items-center justify-center text-xs text-neutral-400"
       >
         正在加载历史消息...
@@ -733,9 +962,53 @@ onUnmounted(() => {
 
       <!-- De-carded Message Stream -->
       <div v-else class="space-y-6 pb-4">
+        <!-- Fallback Compression Summary Banner (when boundary predates loaded messages) -->
         <div
+          v-if="activeContextSummary && compressionBoundaryIndex === -1"
+          class="py-1"
+        >
+          <div class="flex items-center gap-3">
+            <div class="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-surface-subtle/90 px-3 py-1 text-[11px] text-neutral-600 transition-colors hover:border-neutral-400 hover:text-neutral-900 dark:border-neutral-700 dark:bg-surface-elevatedDark dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:text-white"
+              @click="summaryExpanded = !summaryExpanded"
+            >
+              <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 14 10 14 10 20" />
+                <polyline points="20 10 14 10 14 4" />
+                <line x1="14" y1="10" x2="21" y2="3" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+              <span>较早对话已压缩为上下文摘要</span>
+              <span class="text-neutral-400">· {{ summaryExpanded ? '收起' : '查看' }}</span>
+            </button>
+            <div class="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+          </div>
+          <div
+            v-if="summaryExpanded"
+            class="mt-2.5 rounded-2xl border border-neutral-200/90 bg-surface-subtle/60 p-3.5 text-xs leading-relaxed text-neutral-700 dark:border-neutral-700/80 dark:bg-surface-elevatedDark/70 dark:text-neutral-300"
+          >
+            <div class="mb-2 flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+              <span class="font-medium text-neutral-700 dark:text-neutral-200">上下文滚动摘要</span>
+              <button
+                type="button"
+                :disabled="chatStore.compressingContext || chatStore.streaming"
+                class="rounded-full border border-neutral-200 px-2.5 py-0.5 text-[10px] hover:border-neutral-400 hover:text-neutral-900 disabled:opacity-40 dark:border-neutral-600 dark:hover:border-neutral-400 dark:hover:text-white"
+                @click="executeSlashCommand('/compact')"
+              >
+                {{ chatStore.compressingContext ? '压缩中...' : '更新摘要' }}
+              </button>
+            </div>
+            <div class="whitespace-pre-wrap">{{ activeContextSummary }}</div>
+          </div>
+        </div>
+
+        <template
           v-for="(msg, idx) in chatStore.messages"
           :key="msg.key"
+        >
+        <div
           :class="msg.role === 'user' ? 'flex flex-col items-end' : 'flex flex-col items-start'"
         >
           <!-- User Message (Hover Copy + Inline Edit & Resend) -->
@@ -879,6 +1152,39 @@ onUnmounted(() => {
                 <span>{{ chatStore.streamingStatusText || '正在生成回复...' }}</span>
               </div>
 
+              <!-- Browser Use Live Trace Pill (Opens Right-Side Browser Drawer) -->
+              <div
+                v-if="msg.browserFrames && msg.browserFrames.length > 0"
+                class="mb-2.5"
+              >
+                <button
+                  type="button"
+                  :class="[
+                    'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs transition-colors',
+                    chatStore.activeBrowserMessageKey === msg.key
+                      ? 'border-neutral-900 bg-neutral-900 text-white dark:border-white dark:bg-white dark:text-neutral-900'
+                      : 'border-neutral-200 bg-surface-subtle/90 text-neutral-700 hover:border-neutral-400 hover:text-neutral-950 dark:border-neutral-700 dark:bg-surface-elevatedDark dark:text-neutral-200 dark:hover:border-neutral-500 dark:hover:text-white',
+                  ]"
+                  @click="activePreview = null; chatStore.openBrowserDrawer(msg.key)"
+                >
+                  <span
+                    :class="[
+                      'inline-block h-1.5 w-1.5 rounded-full',
+                      msg.streaming && msg.browserFrames[msg.browserFrames.length - 1]?.status === 'running'
+                        ? 'animate-pulse bg-emerald-400'
+                        : 'bg-current opacity-60',
+                    ]"
+                  />
+                  <span>
+                    {{
+                      msg.streaming && msg.browserFrames[msg.browserFrames.length - 1]?.status === 'running'
+                        ? `无头浏览器操作中 · 第 ${msg.browserFrames[msg.browserFrames.length - 1]?.step ?? msg.browserFrames.length} 步`
+                        : `查看浏览器操作轨迹（${msg.browserFrames.length} 步）`
+                    }}
+                  </span>
+                </button>
+              </div>
+
               <!-- Generated Images Inside Assistant Message (Synced with Image Gallery) -->
               <div
                 v-if="msg.images && msg.images.length > 0"
@@ -917,24 +1223,38 @@ onUnmounted(() => {
                 v-html="renderSafeMarkdown(msg.content, { enableCodePreview: true })"
               />
 
-              <!-- Clickable Web Search / Citation Sources -->
+              <!-- Clickable Web Search & Cross-Session Memory Citation Sources -->
               <div
                 v-if="msg.sources && msg.sources.length > 0"
                 class="mt-3 flex flex-wrap items-center gap-1.5"
               >
                 <span class="text-[11px] text-neutral-400">参考来源：</span>
-                <a
-                  v-for="(src, sIdx) in msg.sources"
-                  :key="`${msg.key}_src_${sIdx}`"
-                  :href="src.url"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="inline-flex max-w-[230px] items-center gap-1 rounded-full border border-neutral-200 bg-surface-subtle/70 px-2.5 py-0.5 text-[11px] text-neutral-600 transition-colors hover:border-neutral-400 hover:text-neutral-900 dark:border-neutral-700 dark:bg-surface-elevatedDark dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:text-white"
-                  :title="src.label"
-                >
-                  <span class="shrink-0 font-mono text-[10px] text-neutral-400">[{{ sIdx + 1 }}]</span>
-                  <span class="truncate">{{ src.label }}</span>
-                </a>
+                <template v-for="(src, sIdx) in msg.sources" :key="`${msg.key}_src_${sIdx}`">
+                  <button
+                    v-if="src.sessionId"
+                    type="button"
+                    class="inline-flex max-w-[240px] items-center gap-1 rounded-full border border-neutral-300/90 bg-neutral-100/80 px-2.5 py-0.5 text-[11px] text-neutral-700 transition-colors hover:border-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-950 dark:border-neutral-600 dark:bg-neutral-800/80 dark:text-neutral-200 dark:hover:border-neutral-400 dark:hover:text-white"
+                    :title="`点击跳转至历史会话：${src.label}`"
+                    @click="chatStore.selectSession(src.sessionId)"
+                  >
+                    <svg class="h-3 w-3 shrink-0 text-neutral-500 dark:text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="12" cy="12" r="9" />
+                      <polyline points="12 7 12 12 15 14" />
+                    </svg>
+                    <span class="truncate">{{ src.label }}</span>
+                  </button>
+                  <a
+                    v-else
+                    :href="src.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex max-w-[230px] items-center gap-1 rounded-full border border-neutral-200 bg-surface-subtle/70 px-2.5 py-0.5 text-[11px] text-neutral-600 transition-colors hover:border-neutral-400 hover:text-neutral-900 dark:border-neutral-700 dark:bg-surface-elevatedDark dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:text-white"
+                    :title="src.label"
+                  >
+                    <span class="shrink-0 font-mono text-[10px] text-neutral-400">[{{ sIdx + 1 }}]</span>
+                    <span class="truncate">{{ src.label }}</span>
+                  </a>
+                </template>
               </div>
 
               <!-- Error or Stopped Badges -->
@@ -992,6 +1312,50 @@ onUnmounted(() => {
             </div>
           </template>
         </div>
+
+        <!-- Inline Context Compression Boundary Divider -->
+        <div
+          v-if="activeContextSummary && idx === compressionBoundaryIndex"
+          class="py-1"
+        >
+          <div class="flex items-center gap-3">
+            <div class="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-surface-subtle/90 px-3 py-1 text-[11px] text-neutral-600 transition-colors hover:border-neutral-400 hover:text-neutral-900 dark:border-neutral-700 dark:bg-surface-elevatedDark dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:text-white"
+              @click="summaryExpanded = !summaryExpanded"
+            >
+              <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 14 10 14 10 20" />
+                <polyline points="20 10 14 10 14 4" />
+                <line x1="14" y1="10" x2="21" y2="3" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+              <span>以上较早对话已压缩为上下文摘要</span>
+              <span class="text-neutral-400">· {{ summaryExpanded ? '收起' : '展开查看' }}</span>
+            </button>
+            <div class="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+          </div>
+
+          <div
+            v-if="summaryExpanded"
+            class="mt-2.5 rounded-2xl border border-neutral-200/90 bg-surface-subtle/60 p-3.5 text-xs leading-relaxed text-neutral-700 dark:border-neutral-700/80 dark:bg-surface-elevatedDark/70 dark:text-neutral-300"
+          >
+            <div class="mb-2 flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+              <span class="font-medium text-neutral-700 dark:text-neutral-200">上下文滚动摘要（后续对话将自动携带此摘要 + 下方原文）</span>
+              <button
+                type="button"
+                :disabled="chatStore.compressingContext || chatStore.streaming"
+                class="shrink-0 rounded-full border border-neutral-200 px-2.5 py-0.5 text-[10px] hover:border-neutral-400 hover:text-neutral-900 disabled:opacity-40 dark:border-neutral-600 dark:hover:border-neutral-400 dark:hover:text-white"
+                @click="executeSlashCommand('/compact')"
+              >
+                {{ chatStore.compressingContext ? '压缩中...' : '重新压缩' }}
+              </button>
+            </div>
+            <div class="whitespace-pre-wrap">{{ activeContextSummary }}</div>
+          </div>
+        </div>
+        </template>
       </div>
       </div>
 
@@ -1020,6 +1384,28 @@ onUnmounted(() => {
       </Transition>
     </div>
 
+    <!-- Slash Command Feedback Notice Above Composer -->
+    <div
+      v-if="slashNotice"
+      class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-surface-subtle px-3 py-1.5 text-xs text-neutral-700 dark:border-neutral-700 dark:bg-surface-elevatedDark dark:text-neutral-200"
+    >
+      <span class="flex min-w-0 items-center gap-2 truncate">
+        <span
+          v-if="chatStore.compressingContext"
+          class="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-neutral-500 dark:bg-neutral-300"
+        />
+        <span class="truncate">{{ slashNotice }}</span>
+      </span>
+      <button
+        v-if="!chatStore.compressingContext"
+        type="button"
+        class="shrink-0 text-[11px] text-neutral-400 hover:text-neutral-800 dark:hover:text-white"
+        @click="slashNotice = null"
+      >
+        关闭
+      </button>
+    </div>
+
     <!-- Error Notice Above Composer -->
     <div
       v-if="chatStore.chatError"
@@ -1038,10 +1424,12 @@ onUnmounted(() => {
     <!-- Minimalist Composer Shell (Supports Ctrl+V Screenshot Paste & File Drop) -->
     <div
       :class="[
-        'w-full shrink-0 rounded-3xl border bg-white p-3 shadow-sm transition-colors dark:bg-surface-elevatedDark',
+        'w-full shrink-0 rounded-3xl border bg-white p-3 transition-all duration-200 dark:bg-surface-elevatedDark',
         isDragOverComposer
           ? 'border-neutral-900 ring-2 ring-neutral-900/10 dark:border-neutral-300 dark:ring-white/15'
-          : 'border-neutral-200 dark:border-neutral-700/90',
+          : composerFocused
+            ? 'border-neutral-300 shadow-[0_8px_30px_rgba(0,0,0,0.07)] dark:border-neutral-600 dark:shadow-[0_10px_36px_rgba(0,0,0,0.38)]'
+            : 'border-neutral-200/90 shadow-sm dark:border-neutral-700/90',
       ]"
       @dragover.prevent="isDragOverComposer = true"
       @dragleave.self="isDragOverComposer = false"
@@ -1054,11 +1442,31 @@ onUnmounted(() => {
           chatStore.temporaryMode ||
           chatStore.enableWebSearch ||
           chatStore.enableImageGen ||
+          chatStore.enableBrowserUse ||
           chatStore.selectedSkillCodes.length > 0 ||
           chatStore.uploadingAttachment
         "
         class="mb-2 flex flex-wrap items-center gap-2 px-1"
       >
+        <span
+          v-if="chatStore.enableBrowserUse"
+          class="inline-flex items-center gap-1.5 rounded-full border border-neutral-900 bg-neutral-900 px-2.5 py-0.5 text-[11px] text-white dark:border-neutral-200 dark:bg-white dark:text-neutral-900"
+        >
+          <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2" />
+            <line x1="8" y1="21" x2="16" y2="21" />
+            <line x1="12" y1="17" x2="12" y2="21" />
+          </svg>
+          <span>浏览器操控 · 12 步</span>
+          <button
+            type="button"
+            class="ml-0.5 opacity-80 hover:opacity-100"
+            title="关闭浏览器操控模式"
+            @click="chatStore.enableBrowserUse = false"
+          >
+            ×
+          </button>
+        </span>
         <span
           v-if="chatStore.enableWebSearch"
           class="inline-flex items-center gap-1.5 rounded-full border border-neutral-900 bg-neutral-900 px-2.5 py-0.5 text-[11px] text-white dark:border-neutral-200 dark:bg-white dark:text-neutral-900"
@@ -1098,9 +1506,24 @@ onUnmounted(() => {
 
         <span
           v-if="chatStore.enableImageGen"
-          class="inline-flex items-center gap-1.5 rounded-full border border-neutral-900 bg-neutral-900 px-2.5 py-0.5 text-[11px] text-white dark:border-neutral-200 dark:bg-white dark:text-neutral-900"
+          class="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-neutral-900 bg-neutral-900 px-2.5 py-0.5 text-[11px] text-white dark:border-neutral-200 dark:bg-white dark:text-neutral-900"
         >
           <span>生成图片</span>
+          <select
+            v-if="(chatStore.availableImageModels?.length ?? 0) > 0"
+            v-model="chatStore.selectedImageModelKey"
+            class="max-w-[170px] cursor-pointer truncate rounded-full bg-white/15 px-2 py-0.5 text-[10px] text-white focus:outline-none dark:bg-black/10 dark:text-neutral-900"
+            title="选择对话生图模型"
+          >
+            <option
+              v-for="m in (chatStore.availableImageModels ?? [])"
+              :key="chatStore.imageModelOptionKey ? chatStore.imageModelOptionKey(m) : m.id"
+              :value="chatStore.imageModelOptionKey ? chatStore.imageModelOptionKey(m) : m.id"
+              class="bg-white text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100"
+            >
+              {{ (m.freeProviderCode || m.isFree) ? `免费 · ${m.id}` : `${m.providerName} · ${m.id}` }}
+            </option>
+          </select>
           <span class="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-1 py-0.5 text-[10px] dark:bg-black/10">
             <button
               v-for="r in (['1:1', '16:9', '3:4'] as const)"
@@ -1202,6 +1625,54 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <!-- Floating / Slash Command Popover -->
+      <div
+        v-if="slashMenuOpen"
+        class="mb-2 rounded-2xl border border-neutral-200 bg-white p-1.5 shadow-md dark:border-neutral-700 dark:bg-surface-elevatedDark"
+      >
+        <div class="flex items-center justify-between px-2.5 py-1 text-[11px] text-neutral-400">
+          <span>快捷斜杠指令（↑↓ 选择，Enter 执行，Tab 补全）</span>
+          <button
+            type="button"
+            class="text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+            @click="slashMenuDismissed = true"
+          >
+            Esc
+          </button>
+        </div>
+        <div class="space-y-0.5">
+          <button
+            v-for="(cmd, cIdx) in filteredSlashCommands"
+            :key="cmd.command"
+            type="button"
+            :class="[
+              'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors',
+              cIdx === slashActiveIndex
+                ? 'bg-neutral-100 text-neutral-950 dark:bg-neutral-800 dark:text-white'
+                : 'text-neutral-700 hover:bg-neutral-100/70 dark:text-neutral-300 dark:hover:bg-neutral-800/70',
+            ]"
+            @mouseenter="slashActiveIndex = cIdx"
+            @click="executeSlashCommand(cmd.command)"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span class="font-mono font-medium text-neutral-900 dark:text-neutral-100">{{ cmd.command }}</span>
+                <span class="text-neutral-700 dark:text-neutral-200">{{ cmd.label }}</span>
+              </div>
+              <p class="mt-0.5 truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                {{ cmd.description }}
+              </p>
+            </div>
+            <span
+              v-if="cmd.hint"
+              class="shrink-0 rounded-full border border-neutral-200 px-2 py-0.5 text-[10px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400"
+            >
+              {{ cmd.hint }}
+            </span>
+          </button>
+        </div>
+      </div>
+
       <!-- Floating @Skill Picker Popover -->
       <div
         v-if="skillPickerOpen"
@@ -1258,8 +1729,10 @@ onUnmounted(() => {
       <textarea
         v-model="promptText"
         rows="2"
-        placeholder="输入问题，输入 @ 召唤 Skill，或 Ctrl+V 粘贴截图（Enter 发送，Shift + Enter 换行）..."
+        placeholder="输入问题，输入 / 调用指令（如 /compact），输入 @ 召唤 Skill，或 Ctrl+V 粘贴截图..."
         class="w-full resize-none bg-transparent px-2 py-1 text-sm text-neutral-900 placeholder-neutral-400 focus:outline-none dark:text-neutral-100 dark:placeholder-neutral-500"
+        @focus="composerFocused = true"
+        @blur="composerFocused = false"
         @input="handlePromptInput"
         @keydown="handleTextareaKeydown"
         @paste="handleTextareaPaste"
@@ -1327,24 +1800,6 @@ onUnmounted(() => {
                   ]"
                 >
                   {{ chatStore.enableWebSearch ? '开' : '关' }}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-skill-picker
-                class="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
-                @click.stop="handleOpenSkillPicker"
-              >
-                <span class="flex items-center gap-2.5">
-                  <svg class="h-4 w-4 text-neutral-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="12" cy="12" r="4" />
-                    <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94" />
-                  </svg>
-                  <span>召唤 @Skill 技能</span>
-                </span>
-                <span class="text-[10px] text-neutral-400">
-                  {{ chatStore.selectedSkillCodes.length > 0 ? `${chatStore.selectedSkillCodes.length} 已选` : `${extensionStore.enabledSkills.length} 可用` }}
                 </span>
               </button>
 
@@ -1689,6 +2144,17 @@ onUnmounted(() => {
       @update:code="handlePreviewCodeEdit"
       @fix-errors="handleFixPreviewErrors"
       @close="activePreview = null"
+    />
+
+    <!-- Headless Browser Use Live Viewport Side Drawer -->
+    <BrowserLiveDrawer
+      v-else-if="chatStore.activeBrowserMessageKey && activeBrowserFrames.length > 0"
+      :frames="activeBrowserFrames"
+      :width-px="browserWidthPx"
+      :streaming="chatStore.streaming"
+      @update:width-px="browserWidthPx = $event"
+      @stop="chatStore.stopStreaming()"
+      @close="chatStore.closeBrowserDrawer()"
     />
   </div>
 </template>

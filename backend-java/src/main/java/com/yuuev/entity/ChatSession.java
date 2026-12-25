@@ -24,6 +24,12 @@ public class ChatSession {
 
     private Integer isPinned;
 
+    private Integer isArchived;
+
+    private String contextSummary;
+
+    private Long summaryUntilMsgId;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;

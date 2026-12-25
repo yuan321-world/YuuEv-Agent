@@ -43,11 +43,11 @@ class ExtensionServiceTest {
     }
 
     @Test
-    void guestListReturnsSevenBuiltinsWithoutTouchingDatabase() {
+    void guestListReturnsElevenBuiltinsWithoutTouchingDatabase() {
         List<ExtensionVO> catalog = extensionService.listExtensions(null);
-        assertThat(catalog).hasSize(7);
-        assertThat(catalog.stream().filter(e -> "PLUGIN".equals(e.getItemType())).count()).isEqualTo(5);
-        assertThat(catalog.stream().filter(e -> "SKILL".equals(e.getItemType())).count()).isEqualTo(2);
+        assertThat(catalog).hasSize(11);
+        assertThat(catalog.stream().filter(e -> "PLUGIN".equals(e.getItemType())).count()).isEqualTo(8);
+        assertThat(catalog.stream().filter(e -> "SKILL".equals(e.getItemType())).count()).isEqualTo(3);
         verifyNoInteractions(extensionMapper);
     }
 

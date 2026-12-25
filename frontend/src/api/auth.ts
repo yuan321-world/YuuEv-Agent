@@ -40,6 +40,58 @@ export interface GithubOAuthUrlVO {
   state: string
 }
 
+export type UsageRangeDays = 1 | 7 | 30 | 0
+
+export interface UsageOverviewVO {
+  totalTokens: number
+  promptTokens: number
+  completionTokens: number
+  archivedTokens: number
+  sessionCount: number
+  assistantReplyCount: number
+  userMessageCount: number
+  imageCount: number
+  chatImageCount: number
+  studioImageCount: number
+  savedPlaceCount: number
+  itineraryCount: number
+}
+
+export interface UsageTrendPointVO {
+  label: string
+  fullDate: string
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  replyCount: number
+  imageCount: number
+}
+
+export interface UsageChatModelVO {
+  modelId: string
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  replyCount: number
+  sharePercent: number
+}
+
+export interface UsageImageModelVO {
+  modelId: string
+  imageCount: number
+  sharePercent: number
+}
+
+export interface UsageStatsVO {
+  days: UsageRangeDays
+  trendGranularity: 'HOUR' | 'DAY'
+  lifetimeTotalTokens: number
+  overview: UsageOverviewVO
+  trend: UsageTrendPointVO[]
+  chatModels: UsageChatModelVO[]
+  imageModels: UsageImageModelVO[]
+}
+
 export function initCaptcha(): Promise<CaptchaInitVO> {
   return apiRequest<CaptchaInitVO>('/api/auth/captcha/init', {
     method: 'GET',
@@ -146,5 +198,11 @@ export function updateUserProfile(payload: {
   return apiRequest<UserProfileVO>('/api/user/profile', {
     method: 'PUT',
     body: payload,
+  })
+}
+
+export function fetchUserUsage(days: UsageRangeDays = 7): Promise<UsageStatsVO> {
+  return apiRequest<UsageStatsVO>(`/api/user/usage?days=${days}`, {
+    method: 'GET',
   })
 }

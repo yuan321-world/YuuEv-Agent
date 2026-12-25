@@ -10,7 +10,9 @@ from app.routers.extensions import router as extensions_router
 from app.routers.health import router as health_router
 from app.routers.images import router as images_router
 from app.routers.map import router as map_router
+from app.routers.memory import router as memory_router
 from app.routers.models import router as models_router
+from app.routers.pet import router as pet_router
 
 
 @asynccontextmanager
@@ -47,6 +49,8 @@ def create_app() -> FastAPI:
     app.include_router(extensions_router)
     app.include_router(map_router)
     app.include_router(images_router)
+    app.include_router(memory_router)
+    app.include_router(pet_router)
     return app
 
 

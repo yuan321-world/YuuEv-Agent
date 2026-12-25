@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { ChatSessionVO } from '@/api/chat'
+import YuuCompanionPet from '@/components/pet/YuuCompanionPet.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { useExtensionStore } from '@/stores/extensions'
+import { usePetStore } from '@/stores/pet'
 import { useThemeStore } from '@/stores/theme'
+import type { YuuAiState } from '@/utils/yuuPetCatalog'
 
 const route = useRoute()
 const router = useRouter()
@@ -13,11 +16,40 @@ const themeStore = useThemeStore()
 const authStore = useAuthStore()
 const chatStore = useChatStore()
 const extensionStore = useExtensionStore()
+const petStore = usePetStore()
+
+const globalPetAiState = computed<YuuAiState>(() => {
+  if (chatStore.streaming) {
+    const status = chatStore.streamingStatusText ?? ''
+    if (
+      chatStore.enableBrowserUse ||
+      chatStore.enableWebSearch ||
+      /搜索|检索|浏览器|网页/.test(status)
+    ) {
+      return 'searching'
+    }
+    const last = chatStore.messages[chatStore.messages.length - 1]
+    if (
+      status.includes('思考') ||
+      (last?.role === 'assistant' && Boolean(last.reasoningContent) && !last.content)
+    ) {
+      return 'thinking'
+    }
+    return 'streaming'
+  }
+  if (chatStore.chatError) {
+    return 'error'
+  }
+  return 'idle'
+})
 
 const sidebarCollapsed = ref(false)
 const accountMenuOpen = ref(false)
+const contextPopoverOpen = ref(false)
+const contextFeedback = ref<string | null>(null)
 const renamingId = ref<number | null>(null)
 const renameDraft = ref('')
+const sessionMenu = ref<{ session: ChatSessionVO; top: number; left: number } | null>(null)
 let searchTimer: number | null = null
 
 const navItems = [
@@ -35,6 +67,24 @@ const handleThemeToggle = (): void => {
 const handleLogout = async (): Promise<void> => {
   accountMenuOpen.value = false
   await authStore.logout()
+}
+
+const handleOpenUsage = (): void => {
+  accountMenuOpen.value = false
+  if (!authStore.isAuthenticated) {
+    authStore.openModal('login')
+    return
+  }
+  authStore.openUsageModal()
+}
+
+const handleOpenArchived = (): void => {
+  accountMenuOpen.value = false
+  if (!authStore.isAuthenticated) {
+    authStore.openModal('login')
+    return
+  }
+  chatStore.openArchivedModal()
 }
 
 const handleOpenPreference = (): void => {
@@ -90,19 +140,92 @@ const cancelRename = (): void => {
   renameDraft.value = ''
 }
 
+const closeSessionMenu = (): void => {
+  sessionMenu.value = null
+}
+
+const toggleSessionMenu = (event: MouseEvent, session: ChatSessionVO): void => {
+  if (sessionMenu.value?.session.id === session.id) {
+    sessionMenu.value = null
+    return
+  }
+  const btn = event.currentTarget as HTMLElement | null
+  if (!btn) return
+  const rect = btn.getBoundingClientRect()
+  const menuHeight = 156
+  const menuWidth = 144
+  const openUpward = rect.bottom + menuHeight > window.innerHeight - 12
+  const top = openUpward ? Math.max(8, rect.top - menuHeight - 6) : rect.bottom + 6
+  const left = Math.min(window.innerWidth - menuWidth - 12, Math.max(8, rect.right - menuWidth))
+  sessionMenu.value = { session, top, left }
+}
+
+const handleSessionPin = async (session: ChatSessionVO): Promise<void> => {
+  closeSessionMenu()
+  await chatStore.togglePinSession(session.id)
+}
+
+const handleSessionRename = (session: ChatSessionVO): void => {
+  closeSessionMenu()
+  beginRename(session)
+}
+
+const handleSessionArchive = async (session: ChatSessionVO): Promise<void> => {
+  closeSessionMenu()
+  await chatStore.archiveSession(session.id)
+}
+
+const handleSessionDelete = (session: ChatSessionVO): void => {
+  closeSessionMenu()
+  chatStore.requestDeleteSession(session)
+}
+
+const toggleContextPopover = (): void => {
+  contextFeedback.value = null
+  contextPopoverOpen.value = !contextPopoverOpen.value
+}
+
+const handleManualCompress = async (): Promise<void> => {
+  contextFeedback.value = null
+  try {
+    const res = await chatStore.compressActiveSession()
+    if (res) {
+      contextFeedback.value = res.message
+    }
+  } catch (err: unknown) {
+    contextFeedback.value = err instanceof Error ? err.message : '上下文压缩失败，请稍后重试'
+  }
+}
+
 const closeMenuOnOutsideClick = (event: MouseEvent): void => {
   const target = event.target as HTMLElement | null
   if (!target?.closest('[data-account-menu]')) {
     accountMenuOpen.value = false
   }
+  if (!target?.closest('[data-session-menu]')) {
+    sessionMenu.value = null
+  }
+  if (!target?.closest('[data-context-popover]')) {
+    contextPopoverOpen.value = false
+  }
+}
+
+const handleGlobalKeydown = (event: KeyboardEvent): void => {
+  if (event.key === 'Escape') {
+    accountMenuOpen.value = false
+    sessionMenu.value = null
+    contextPopoverOpen.value = false
+  }
 }
 
 onMounted(() => {
   window.addEventListener('click', closeMenuOnOutsideClick)
+  window.addEventListener('keydown', handleGlobalKeydown)
 })
 
 onUnmounted(() => {
   window.removeEventListener('click', closeMenuOnOutsideClick)
+  window.removeEventListener('keydown', handleGlobalKeydown)
   if (searchTimer !== null) {
     window.clearTimeout(searchTimer)
   }
@@ -249,7 +372,10 @@ onUnmounted(() => {
             />
           </div>
 
-          <div class="mt-2 flex-1 space-y-0.5 overflow-y-auto pr-0.5">
+          <div
+            class="mt-2 flex-1 space-y-0.5 overflow-y-auto pr-0.5"
+            @scroll.passive="closeSessionMenu"
+          >
             <p
               v-if="chatStore.sessionsLoading && chatStore.sessions.length === 0"
               class="px-2 py-2 text-xs text-neutral-400 dark:text-neutral-500"
@@ -309,44 +435,25 @@ onUnmounted(() => {
                 <span class="truncate">{{ session.title }}</span>
               </button>
 
-              <!-- Hover Actions -->
+              <!-- Hover Three-Dot Menu Trigger -->
               <div
                 v-if="renamingId !== session.id"
-                class="hidden shrink-0 items-center gap-0.5 group-hover:flex"
+                data-session-menu
+                :class="[
+                  'shrink-0 items-center',
+                  sessionMenu?.session.id === session.id ? 'flex' : 'hidden group-hover:flex',
+                ]"
               >
                 <button
                   type="button"
-                  class="rounded p-1 text-neutral-400 hover:bg-neutral-300/60 hover:text-neutral-800 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
-                  :title="session.pinned ? '取消置顶' : '置顶会话'"
-                  @click.stop="chatStore.togglePinSession(session.id)"
+                  class="inline-flex h-6 w-6 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-300/60 hover:text-neutral-900 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
+                  title="更多操作"
+                  @click.stop="toggleSessionMenu($event, session)"
                 >
-                  <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <line x1="12" y1="17" x2="12" y2="22" />
-                    <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  class="rounded p-1 text-neutral-400 hover:bg-neutral-300/60 hover:text-neutral-800 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
-                  title="重命名"
-                  @click.stop="beginRename(session)"
-                >
-                  <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 20h9" />
-                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  class="rounded p-1 text-neutral-400 hover:bg-red-100 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-                  title="删除会话"
-                  @click.stop="chatStore.removeSession(session.id)"
-                >
-                  <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="3 6 5 6 21 6" />
-                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                    <path d="M10 11v6" />
-                    <path d="M14 11v6" />
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor">
+                    <circle cx="5" cy="12" r="1.8" />
+                    <circle cx="12" cy="12" r="1.8" />
+                    <circle cx="19" cy="12" r="1.8" />
                   </svg>
                 </button>
               </div>
@@ -387,13 +494,8 @@ onUnmounted(() => {
                 <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-900 text-xs font-semibold text-white dark:bg-white dark:text-neutral-900">
                   {{ (authStore.user?.nickname || authStore.user?.username || 'U').slice(0, 1).toUpperCase() }}
                 </span>
-                <span v-if="!sidebarCollapsed" class="min-w-0">
-                  <span class="block truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
-                    {{ authStore.user?.nickname }}
-                  </span>
-                  <span class="block truncate text-[10px] tabular-nums text-neutral-500 dark:text-neutral-400">
-                    {{ authStore.user?.totalTokens ?? 0 }} tok
-                  </span>
+                <span v-if="!sidebarCollapsed" class="min-w-0 truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                  {{ authStore.user?.nickname }}
                 </span>
               </span>
             </button>
@@ -412,7 +514,33 @@ onUnmounted(() => {
                 </p>
               </div>
 
-              <div class="mt-1">
+              <div class="mt-1 space-y-0.5">
+                <button
+                  type="button"
+                  class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  @click="handleOpenUsage"
+                >
+                  <svg class="h-3.5 w-3.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="18" y1="20" x2="18" y2="10" />
+                    <line x1="12" y1="20" x2="12" y2="4" />
+                    <line x1="6" y1="20" x2="6" y2="14" />
+                  </svg>
+                  <span>用量统计</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  @click="handleOpenArchived"
+                >
+                  <svg class="h-3.5 w-3.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="21 8 21 21 3 21 3 8" />
+                    <rect x="1" y="3" width="22" height="5" rx="1" />
+                    <line x1="10" y1="12" x2="14" y2="12" />
+                  </svg>
+                  <span>已归档对话</span>
+                </button>
+
                 <button
                   type="button"
                   class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
@@ -423,13 +551,41 @@ onUnmounted(() => {
                       <path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.4 4.7-3.5 5.9V17a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2v-2.1C6.4 13.7 5 11.5 5 9a7 7 0 0 1 7-7z" />
                       <line x1="9" y1="22" x2="15" y2="22" />
                     </svg>
-                    <span>个人偏好记忆</span>
+                    <span>个人记忆库</span>
                   </span>
                   <span
                     v-if="authStore.user?.preferenceText"
                     class="h-1.5 w-1.5 shrink-0 rounded-full bg-neutral-900 dark:bg-neutral-100"
                     title="已配置个人偏好记忆"
                   />
+                </button>
+
+                <button
+                  type="button"
+                  class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  @click.stop="petStore.toggleEnabled()"
+                >
+                  <span class="flex items-center gap-2">
+                    <svg class="h-3.5 w-3.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z" />
+                    </svg>
+                    <span>桌面宠物 · Yuu 酱</span>
+                  </span>
+                  <span
+                    :class="[
+                      'relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors',
+                      petStore.enabled
+                        ? 'bg-neutral-900 dark:bg-white'
+                        : 'bg-neutral-300 dark:bg-neutral-600',
+                    ]"
+                  >
+                    <span
+                      :class="[
+                        'inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform dark:bg-neutral-900',
+                        petStore.enabled ? 'translate-x-[16px]' : 'translate-x-[2px]',
+                      ]"
+                    />
+                  </span>
                 </button>
               </div>
 
@@ -476,6 +632,19 @@ onUnmounted(() => {
             >
               登录
             </span>
+          </button>
+
+          <!-- Quick Restore Button when Guest Hides Desktop Pet -->
+          <button
+            v-if="!authStore.isAuthenticated && !petStore.enabled"
+            type="button"
+            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-neutral-500 transition-colors hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/80 dark:hover:text-white"
+            title="开启桌面宠物 · Yuu 酱"
+            @click="petStore.setEnabled(true)"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z" />
+            </svg>
           </button>
 
           <!-- Sun / Moon Theme Toggle (Bottom-Left) -->
@@ -536,6 +705,101 @@ onUnmounted(() => {
           >
             无痕对话
           </span>
+          <span
+            v-else-if="route.name === 'chat' && chatStore.activeSession?.archived"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-neutral-300 px-2 py-0.5 text-[10px] font-normal text-neutral-600 dark:border-neutral-600 dark:text-neutral-300"
+          >
+            <span>已归档</span>
+            <button
+              type="button"
+              class="underline underline-offset-2 hover:text-neutral-950 dark:hover:text-white"
+              @click="chatStore.unarchiveSession(chatStore.activeSession.id)"
+            >
+              恢复
+            </button>
+          </span>
+
+          <!-- Context Compression Status / Manual Trigger Popover -->
+          <div
+            v-if="
+              route.name === 'chat' &&
+              authStore.isAuthenticated &&
+              !chatStore.temporaryMode &&
+              chatStore.activeSession &&
+              (Boolean(chatStore.activeSession.contextSummary) || chatStore.messages.length >= 6)
+            "
+            class="relative shrink-0"
+            data-context-popover
+          >
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-full border border-neutral-200 px-2 py-0.5 text-[10px] font-normal text-neutral-600 transition-colors hover:border-neutral-400 hover:text-neutral-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:text-white"
+              :title="chatStore.activeSession.contextSummary ? '查看或更新已压缩上下文摘要' : '手动压缩当前会话较早上下文'"
+              @click="toggleContextPopover"
+            >
+              <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 14 10 14 10 20" />
+                <polyline points="20 10 14 10 14 4" />
+                <line x1="14" y1="10" x2="21" y2="3" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+              <span>{{ chatStore.activeSession.contextSummary ? '已压缩上下文' : '压缩上下文' }}</span>
+            </button>
+
+            <div
+              v-if="contextPopoverOpen"
+              class="absolute left-0 top-full z-40 mt-2 w-80 rounded-2xl border border-neutral-200 bg-white p-3.5 shadow-xl dark:border-neutral-700 dark:bg-surface-elevatedDark"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                  会话上下文自动压缩
+                </span>
+                <span class="text-[10px] text-neutral-400">
+                  保留最近 6 条原文
+                </span>
+              </div>
+
+              <div
+                v-if="chatStore.activeSession.contextSummary"
+                class="mt-2.5 max-h-52 overflow-y-auto whitespace-pre-wrap rounded-xl border border-neutral-200/80 bg-surface-subtle/70 p-2.5 text-[11px] leading-relaxed text-neutral-700 dark:border-neutral-700/80 dark:bg-surface-dark dark:text-neutral-300"
+              >
+                {{ chatStore.activeSession.contextSummary }}
+              </div>
+              <p
+                v-else
+                class="mt-2 text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400"
+              >
+                单会话未压缩消息达到 16 条或总长度超过 12,000 字时将自动滚动压缩为结构化摘要，也可以现在手动触发一次压缩。
+              </p>
+
+              <p
+                v-if="contextFeedback"
+                class="mt-2 text-[11px] text-neutral-600 dark:text-neutral-300"
+              >
+                {{ contextFeedback }}
+              </p>
+
+              <div class="mt-3 flex items-center justify-between gap-2">
+                <span class="font-mono text-[10px] text-neutral-400">
+                  快捷命令：/compact
+                </span>
+                <button
+                  type="button"
+                  :disabled="chatStore.compressingContext || chatStore.streaming"
+                  class="rounded-full bg-neutral-900 px-3 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-white dark:text-neutral-900"
+                  @click="handleManualCompress"
+                >
+                  {{
+                    chatStore.compressingContext
+                      ? '正在压缩...'
+                      : chatStore.activeSession.contextSummary
+                        ? '更新压缩摘要'
+                        : '立即压缩上下文'
+                  }}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="flex items-center gap-2">
@@ -564,5 +828,76 @@ onUnmounted(() => {
         <slot />
       </main>
     </div>
+
+    <!-- Floating Session Context Menu (Viewport-Positioned to Avoid Scroll Clipping) -->
+    <Teleport to="body">
+      <div
+        v-if="sessionMenu"
+        data-session-menu
+        class="fixed z-50 w-36 rounded-xl border border-neutral-200 bg-white p-1 shadow-xl dark:border-neutral-700 dark:bg-surface-elevatedDark"
+        :style="{ top: `${sessionMenu.top}px`, left: `${sessionMenu.left}px` }"
+      >
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+          @click="handleSessionPin(sessionMenu.session)"
+        >
+          <svg class="h-3.5 w-3.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="17" x2="12" y2="22" />
+            <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" />
+          </svg>
+          <span>{{ sessionMenu.session.pinned ? '取消置顶' : '置顶' }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+          @click="handleSessionRename(sessionMenu.session)"
+        >
+          <svg class="h-3.5 w-3.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+          </svg>
+          <span>重命名</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+          @click="handleSessionArchive(sessionMenu.session)"
+        >
+          <svg class="h-3.5 w-3.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="21 8 21 21 3 21 3 8" />
+            <rect x="1" y="3" width="22" height="5" rx="1" />
+            <line x1="10" y1="12" x2="14" y2="12" />
+          </svg>
+          <span>归档</span>
+        </button>
+
+        <div class="my-1 border-t border-neutral-100 dark:border-neutral-700/80" />
+
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+          @click="handleSessionDelete(sessionMenu.session)"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6" />
+            <path d="M14 11v6" />
+          </svg>
+          <span>删除</span>
+        </button>
+      </div>
+    </Teleport>
+
+    <!-- Global Desktop Companion Pet (Shown Directly in Bottom-Right; Not Duplicated on /pet-demo) -->
+    <YuuCompanionPet
+      v-if="petStore.enabled && route.name !== 'pet-demo'"
+      :ai-state="globalPetAiState"
+      allow-hide
+      @hide="petStore.setEnabled(false)"
+    />
   </div>
 </template>

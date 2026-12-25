@@ -74,10 +74,13 @@ CREATE TABLE IF NOT EXISTS `chat_session` (
   `model_id`         VARCHAR(128) NULL COMMENT '当前选用模型ID',
   `reasoning_effort` VARCHAR(16)  NOT NULL DEFAULT 'high' COMMENT '推理强度: none/low/high/xhigh',
   `is_pinned`        TINYINT      NOT NULL DEFAULT 0 COMMENT '是否置顶: 1是 0否',
+  `is_archived`      TINYINT      NOT NULL DEFAULT 0 COMMENT '是否归档: 1是 0否',
+  `context_summary`  TEXT         NULL COMMENT '长对话滚动压缩摘要',
+  `summary_until_msg_id` BIGINT   NOT NULL DEFAULT 0 COMMENT '摘要已覆盖的最大 chat_message.id',
   `created_at`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  KEY `idx_session_user_sort` (`user_id`, `is_pinned`, `updated_at`)
+  KEY `idx_session_user_sort` (`user_id`, `is_archived`, `is_pinned`, `updated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='对话会话表';
 
 -- ----------------------------------------------------------------------------
@@ -175,3 +178,19 @@ CREATE TABLE IF NOT EXISTS `user_plugin_skill` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_ext_user_code` (`user_id`, `item_type`, `code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='插件MCP与Skill技能表';
+
+-- ----------------------------------------------------------------------------
+-- 10. 用户长期结构化记忆库表
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `user_memory` (
+  `id`                BIGINT       NOT NULL AUTO_INCREMENT COMMENT '记忆ID',
+  `user_id`           BIGINT       NOT NULL COMMENT '所属用户ID',
+  `category`          VARCHAR(32)  NOT NULL DEFAULT 'FACT' COMMENT '分类: PROFILE/PREFERENCE/PROJECT/FACT',
+  `content`           VARCHAR(500) NOT NULL COMMENT '精炼记忆内容',
+  `source_session_id` BIGINT       NULL COMMENT '来源会话ID(手动添加为NULL)',
+  `enabled`           TINYINT      NOT NULL DEFAULT 1 COMMENT '是否启用: 1启用 0停用',
+  `created_at`        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_memory_user_enabled` (`user_id`, `enabled`, `updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户长期结构化记忆表';

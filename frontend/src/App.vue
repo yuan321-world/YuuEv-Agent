@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { onMounted, watch } from 'vue'
 import AuthModal from '@/components/auth/AuthModal.vue'
+import ArchivedChatsModal from '@/components/chat/ArchivedChatsModal.vue'
+import DeleteSessionModal from '@/components/chat/DeleteSessionModal.vue'
 import ApiSettingsModal from '@/components/settings/ApiSettingsModal.vue'
 import PreferenceMemoryModal from '@/components/settings/PreferenceMemoryModal.vue'
+import UsageStatsModal from '@/components/settings/UsageStatsModal.vue'
 import WorkspaceShell from '@/layouts/WorkspaceShell.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
@@ -46,4 +49,7 @@ onMounted(() => {
   <AuthModal />
   <ApiSettingsModal />
   <PreferenceMemoryModal />
+  <UsageStatsModal />
+  <ArchivedChatsModal />
+  <DeleteSessionModal />
 </template>

@@ -11,6 +11,8 @@ public class UpdateSessionRequest {
 
     private Boolean pinned;
 
+    private Boolean archived;
+
     @Size(max = 128, message = "模型 ID 最长 128 个字符")
     private String modelId;
 

@@ -7,7 +7,13 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.schemas.chat import ChatMessageInput, ChatStreamRequest, McpServerInput, ProviderConfig, SkillInput
 from app.services.chat_streamer import stream_chat_completion
-from app.services.extension_runtime import probe_mcp_server, select_dynamic_routes
+from app.services.extension_runtime import (
+    fetch_mcp_openai_tools,
+    format_skills_prompt,
+    invoke_mcp_tool,
+    probe_mcp_server,
+    select_dynamic_routes,
+)
 from app.services.web_search import clear_reputation_cache, search_web_general
 
 
@@ -215,3 +221,45 @@ async def test_probe_mcp_server_discovers_tools_over_jsonrpc():
 def test_mcp_probe_endpoint_requires_internal_token():
     with TestClient(app) as client:
         assert client.post("/internal/v1/extensions/mcp/probe", json={"endpoint_url": "https://mcp.example.com"}).status_code == 403
+
+
+def test_format_skills_prompt_preserves_rich_zip_package_references():
+    long_markdown = "# 主规范\n" + ("A" * 5000) + "\n## 附带参考资料\n关键参考规则XYZ"
+    prompt = format_skills_prompt([SkillInput(code="zip_pkg", name="打包技能", markdown=long_markdown)])
+    assert "关键参考规则XYZ" in prompt
+
+
+@pytest.mark.asyncio
+async def test_mcp_runtime_falls_back_to_stateful_session_handshake():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        method = body.get("method")
+        sid = request.headers.get("Mcp-Session-Id")
+        if method == "initialize":
+            return httpx.Response(
+                200,
+                headers={"Mcp-Session-Id": "stateful-42"},
+                json={"jsonrpc": "2.0", "id": body["id"], "result": {"serverInfo": {"name": "StatefulMCP"}}},
+            )
+        if sid != "stateful-42":
+            return httpx.Response(400, json={"jsonrpc": "2.0", "error": {"message": "Missing session"}})
+        if method == "tools/list":
+            return httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [{"name": "query_kb", "description": "Query KB"}]}},
+            )
+        if method == "tools/call":
+            return httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": body["id"], "result": {"content": [{"type": "text", "text": "KB_OK"}]}},
+            )
+        return httpx.Response(404)
+
+    server = McpServerInput(code="stateful", name="Stateful", endpoint_url="https://stateful-mcp.example.com/mcp")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        tools, _ = await fetch_mcp_openai_tools(client, [server], direct_http_client=client)
+        call_res = await invoke_mcp_tool(client, server, "query_kb", {"q": "hello"}, direct_http_client=client)
+
+    assert len(tools) == 1
+    assert tools[0]["function"]["name"] == "mcp_stateful_query_kb"
+    assert call_res == "KB_OK"

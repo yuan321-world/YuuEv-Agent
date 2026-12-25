@@ -1,10 +1,26 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { probeMcpApi, type ExtensionVO, type McpProbeVO } from '@/api/extensions'
+import {
+  exportMcpJsonFileApi,
+  exportSkillFileApi,
+  probeMcpApi,
+  type ExtensionImportResultVO,
+  type ExtensionVO,
+  type McpProbeVO,
+} from '@/api/extensions'
+import ExtensionImportModal, {
+  type ImportModalTab,
+} from '@/components/extensions/ExtensionImportModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { useExtensionStore } from '@/stores/extensions'
+import {
+  CURATED_MCP_TEMPLATES,
+  CURATED_SKILL_TEMPLATES,
+  type McpTemplateItem,
+  type SkillTemplateItem,
+} from '@/utils/extensionTemplates'
 import { renderSafeMarkdown } from '@/utils/markdown'
 
 type TabKey = 'PLUGIN' | 'MCP' | 'SKILL'
@@ -22,6 +38,12 @@ const bannerNotice = ref<string | null>(null)
 // MCP probe results keyed by extension id
 const probeResults = ref<Record<number, McpProbeVO>>({})
 const probingId = ref<number | null>(null)
+const exportingKey = ref<string | null>(null)
+const installingTemplateCode = ref<string | null>(null)
+
+// Import modal state
+const importModalOpen = ref(false)
+const importInitialTab = ref<ImportModalTab>('SKILL')
 
 // Modal state for creating/editing MCP or SKILL
 const editorOpen = ref(false)
@@ -53,6 +75,14 @@ const activeCounts = computed(() => ({
   skillsEnabled: extensionStore.skills.filter((s) => s.enabled).length,
   skillsTotal: extensionStore.skills.length,
 }))
+
+const installedMcpCodes = computed(() => new Set(extensionStore.mcpServers.map((m) => m.code)))
+const installedSkillCodes = computed(() => new Set(extensionStore.skills.map((s) => s.code)))
+
+const getReferenceCount = (item: ExtensionVO): number => {
+  const raw = item.config?.referenceCount
+  return typeof raw === 'number' && raw > 0 ? raw : 0
+}
 
 const renderedSkillPreview = computed(() => renderSafeMarkdown(formSkillMarkdown.value))
 
@@ -267,6 +297,111 @@ const handleUseSkillInChat = async (skill: ExtensionVO): Promise<void> => {
   await router.push('/chat')
 }
 
+const openImportModal = (tab?: ImportModalTab): void => {
+  if (!requireAuth()) return
+  clearBanners()
+  importInitialTab.value = tab ?? (activeTab.value === 'MCP' ? 'MCP' : 'SKILL')
+  importModalOpen.value = true
+}
+
+const handleImported = async (
+  res: ExtensionImportResultVO,
+  tab: ImportModalTab
+): Promise<void> => {
+  await extensionStore.loadExtensions()
+  activeTab.value = tab
+  if (res.imported.length > 0) {
+    bannerNotice.value = `已导入 ${res.imported.length} 项${tab === 'MCP' ? ' MCP 扩展' : ' SKILL.md 技能'}${res.skipped.length > 0 ? `（跳过 ${res.skipped.length} 项）` : ''}`
+  }
+}
+
+const handleExportSkill = async (skill: ExtensionVO, format: 'md' | 'zip'): Promise<void> => {
+  if (!requireAuth()) return
+  const key = `skill-${skill.id}-${format}`
+  if (exportingKey.value === key) return
+  clearBanners()
+  exportingKey.value = key
+  try {
+    const filename = await exportSkillFileApi(skill.id, skill.code, format)
+    bannerNotice.value = `已导出技能文件：${filename}`
+  } catch (err: unknown) {
+    bannerError.value = err instanceof Error ? err.message : '导出技能失败'
+  } finally {
+    exportingKey.value = null
+  }
+}
+
+const handleExportAllMcp = async (): Promise<void> => {
+  if (!requireAuth() || exportingKey.value === 'mcp-all') return
+  clearBanners()
+  exportingKey.value = 'mcp-all'
+  try {
+    const filename = await exportMcpJsonFileApi()
+    bannerNotice.value = `已导出 MCP 配置文件：${filename}`
+  } catch (err: unknown) {
+    bannerError.value = err instanceof Error ? err.message : '导出 MCP 配置失败'
+  } finally {
+    exportingKey.value = null
+  }
+}
+
+const handleInstallMcpTemplate = async (tpl: McpTemplateItem): Promise<void> => {
+  if (!requireAuth()) return
+  clearBanners()
+  if (tpl.prefillOnly) {
+    editorMode.value = 'MCP'
+    editingItem.value = null
+    formName.value = tpl.name
+    formCode.value = tpl.code
+    formDescription.value = tpl.description
+    formEndpointUrl.value = tpl.endpointUrl
+    formHeadersJson.value = ''
+    formEnabled.value = true
+    formError.value = null
+    formProbeResult.value = null
+    editorOpen.value = true
+    return
+  }
+  if (installingTemplateCode.value) return
+  installingTemplateCode.value = tpl.code
+  try {
+    await extensionStore.saveItem({
+      itemType: 'MCP',
+      code: tpl.code,
+      name: tpl.name,
+      description: tpl.description,
+      enabled: true,
+      config: { endpointUrl: tpl.endpointUrl },
+    })
+    bannerNotice.value = `已一键接入 ${tpl.name}，可点击「探测工具」立即验证连通性`
+  } catch (err: unknown) {
+    bannerError.value = err instanceof Error ? err.message : '接入模板失败'
+  } finally {
+    installingTemplateCode.value = null
+  }
+}
+
+const handleInstallSkillTemplate = async (tpl: SkillTemplateItem): Promise<void> => {
+  if (!requireAuth() || installingTemplateCode.value) return
+  clearBanners()
+  installingTemplateCode.value = tpl.code
+  try {
+    await extensionStore.saveItem({
+      itemType: 'SKILL',
+      code: tpl.code,
+      name: tpl.name,
+      description: tpl.description,
+      enabled: true,
+      skillMarkdown: tpl.markdown,
+    })
+    bannerNotice.value = `已安装技能 @${tpl.code}（${tpl.name}），可直接在对话中召唤使用`
+  } catch (err: unknown) {
+    bannerError.value = err instanceof Error ? err.message : '安装技能模板失败'
+  } finally {
+    installingTemplateCode.value = null
+  }
+}
+
 watch(
   () => authStore.isAuthenticated,
   () => {
@@ -293,6 +428,19 @@ onMounted(() => {
       </div>
 
       <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 px-3.5 py-1.5 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+          @click="openImportModal()"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+          <span>导入包 / JSON</span>
+        </button>
+
         <button
           type="button"
           class="rounded-full bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-neutral-900"
@@ -359,13 +507,24 @@ onMounted(() => {
         </button>
       </div>
 
-      <button
-        type="button"
-        class="text-xs text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white"
-        @click="extensionStore.loadExtensions()"
-      >
-        刷新
-      </button>
+      <div class="flex items-center gap-3">
+        <button
+          v-if="activeTab === 'MCP' && authStore.isAuthenticated && extensionStore.mcpServers.length > 0"
+          type="button"
+          :disabled="exportingKey === 'mcp-all'"
+          class="text-xs text-neutral-500 hover:text-neutral-900 disabled:opacity-40 dark:text-neutral-400 dark:hover:text-white"
+          @click="handleExportAllMcp"
+        >
+          {{ exportingKey === 'mcp-all' ? '导出中...' : '导出 MCP JSON' }}
+        </button>
+        <button
+          type="button"
+          class="text-xs text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white"
+          @click="extensionStore.loadExtensions()"
+        >
+          刷新
+        </button>
+      </div>
     </div>
 
     <!-- Feedback Banners -->
@@ -442,24 +601,33 @@ onMounted(() => {
       </div>
 
       <!-- TAB 2: Custom MCP Endpoints -->
-      <div v-else-if="activeTab === 'MCP'" class="space-y-3">
+      <div v-else-if="activeTab === 'MCP'" class="space-y-5">
         <div
           v-if="extensionStore.mcpServers.length === 0"
-          class="rounded-2xl border border-dashed border-neutral-300 px-6 py-12 text-center dark:border-neutral-700"
+          class="rounded-2xl border border-dashed border-neutral-300 px-6 py-10 text-center dark:border-neutral-700"
         >
           <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
             尚未接入自定义 MCP 端点
           </p>
           <p class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-            支持标准 MCP Streamable HTTP / JSON-RPC 2.0 端点，接入后可在对话时由动态工具路由器按需发现并调用。
+            支持标准 MCP Streamable HTTP / JSON-RPC 2.0 端点，可手动填写、批量导入 mcpServers JSON 或从下方模板一键接入。
           </p>
-          <button
-            type="button"
-            class="mt-4 rounded-full bg-neutral-900 px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 dark:bg-white dark:text-neutral-900"
-            @click="openCreateModal('MCP')"
-          >
-            + 接入第一个 MCP 端点
-          </button>
+          <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              class="rounded-full bg-neutral-900 px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 dark:bg-white dark:text-neutral-900"
+              @click="openCreateModal('MCP')"
+            >
+              + 接入 MCP 端点
+            </button>
+            <button
+              type="button"
+              class="rounded-full border border-neutral-200 px-4 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              @click="openImportModal('MCP')"
+            >
+              导入 mcpServers JSON
+            </button>
+          </div>
         </div>
 
         <div
@@ -567,10 +735,66 @@ onMounted(() => {
             </div>
           </div>
         </div>
+
+        <!-- Curated MCP Templates -->
+        <section class="space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-medium text-neutral-600 dark:text-neutral-300">
+              精选 MCP 模板（支持一键接入并实时探测工具）
+            </h2>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-3">
+            <div
+              v-for="tpl in CURATED_MCP_TEMPLATES"
+              :key="tpl.code"
+              class="flex flex-col justify-between rounded-2xl border border-neutral-200/80 bg-surface-subtle/50 p-3.5 dark:border-neutral-800 dark:bg-surface-elevatedDark/40"
+            >
+              <div>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                    {{ tpl.name }}
+                  </span>
+                  <span class="shrink-0 rounded-full border border-neutral-200 px-2 py-0.5 text-[10px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
+                    {{ tpl.badge }}
+                  </span>
+                </div>
+                <p class="mt-1.5 text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                  {{ tpl.description }}
+                </p>
+                <p class="mt-2 truncate font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
+                  {{ tpl.endpointUrl }}
+                </p>
+              </div>
+              <div class="mt-3 flex justify-end">
+                <span
+                  v-if="!tpl.prefillOnly && installedMcpCodes.has(tpl.code)"
+                  class="rounded-full bg-neutral-200/70 px-2.5 py-1 text-[11px] text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400"
+                >
+                  已接入
+                </span>
+                <button
+                  v-else
+                  type="button"
+                  :disabled="installingTemplateCode === tpl.code"
+                  class="rounded-full border border-neutral-300 px-3 py-1 text-[11px] font-medium text-neutral-800 transition-colors hover:bg-neutral-900 hover:text-white disabled:opacity-50 dark:border-neutral-600 dark:text-neutral-200 dark:hover:bg-white dark:hover:text-neutral-900"
+                  @click="handleInstallMcpTemplate(tpl)"
+                >
+                  {{
+                    tpl.prefillOnly
+                      ? '填入表单'
+                      : installingTemplateCode === tpl.code
+                        ? '接入中...'
+                        : '一键接入'
+                  }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- TAB 3: SKILL.md Skills -->
-      <div v-else class="space-y-3">
+      <div v-else class="space-y-5">
         <div class="divide-y divide-neutral-200/80 rounded-2xl border border-neutral-200/90 bg-white dark:divide-neutral-800 dark:border-neutral-800 dark:bg-surface-elevatedDark/40">
           <div
             v-for="skill in extensionStore.skills"
@@ -591,6 +815,12 @@ onMounted(() => {
                 >
                   内置 Skill
                 </span>
+                <span
+                  v-if="getReferenceCount(skill) > 0"
+                  class="rounded-full border border-neutral-200 px-2 py-0.5 text-[10px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400"
+                >
+                  含 {{ getReferenceCount(skill) }} 篇参考资料
+                </span>
               </div>
               <p v-if="skill.description" class="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
                 {{ skill.description }}
@@ -601,7 +831,7 @@ onMounted(() => {
               >{{ skill.skillMarkdown }}</pre>
             </div>
 
-            <div class="flex shrink-0 items-center gap-2">
+            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 class="rounded-lg border border-neutral-200 px-2.5 py-1 text-xs text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
@@ -615,6 +845,26 @@ onMounted(() => {
                 @click="openEditModal(skill)"
               >
                 编辑
+              </button>
+              <button
+                v-if="authStore.isAuthenticated"
+                type="button"
+                :disabled="exportingKey === `skill-${skill.id}-md`"
+                class="rounded-lg border border-neutral-200 px-2 py-1 text-[11px] text-neutral-600 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                title="导出为 .md 文件"
+                @click="handleExportSkill(skill, 'md')"
+              >
+                .md
+              </button>
+              <button
+                v-if="authStore.isAuthenticated"
+                type="button"
+                :disabled="exportingKey === `skill-${skill.id}-zip`"
+                class="rounded-lg border border-neutral-200 px-2 py-1 text-[11px] text-neutral-600 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                title="打包导出为 .zip 技能包（含附带参考资料）"
+                @click="handleExportSkill(skill, 'zip')"
+              >
+                .zip
               </button>
               <button
                 v-if="!skill.builtin"
@@ -650,8 +900,65 @@ onMounted(() => {
             </div>
           </div>
         </div>
+
+        <!-- Curated Skill Templates -->
+        <section class="space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-medium text-neutral-600 dark:text-neutral-300">
+              精选 SKILL.md 技能模板（一键安装，或点击右上角导入本地 .md / .zip 技能包）
+            </h2>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div
+              v-for="tpl in CURATED_SKILL_TEMPLATES"
+              :key="tpl.code"
+              class="flex items-start justify-between gap-3 rounded-2xl border border-neutral-200/80 bg-surface-subtle/50 p-3.5 dark:border-neutral-800 dark:bg-surface-elevatedDark/40"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                    {{ tpl.name }}
+                  </span>
+                  <span class="rounded border border-neutral-200 px-1.5 py-0.5 font-mono text-[10px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
+                    @{{ tpl.code }}
+                  </span>
+                  <span class="rounded-full bg-neutral-200/60 px-2 py-0.5 text-[10px] text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                    {{ tpl.tag }}
+                  </span>
+                </div>
+                <p class="mt-1 text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                  {{ tpl.description }}
+                </p>
+              </div>
+
+              <span
+                v-if="installedSkillCodes.has(tpl.code)"
+                class="shrink-0 rounded-full bg-neutral-200/70 px-2.5 py-1 text-[11px] text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400"
+              >
+                已安装
+              </span>
+              <button
+                v-else
+                type="button"
+                :disabled="installingTemplateCode === tpl.code"
+                class="shrink-0 rounded-full border border-neutral-300 px-3 py-1 text-[11px] font-medium text-neutral-800 transition-colors hover:bg-neutral-900 hover:text-white disabled:opacity-50 dark:border-neutral-600 dark:text-neutral-200 dark:hover:bg-white dark:hover:text-neutral-900"
+                @click="handleInstallSkillTemplate(tpl)"
+              >
+                {{ installingTemplateCode === tpl.code ? '安装中...' : '一键安装' }}
+              </button>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
+
+    <!-- Import Skill Package / MCP JSON Modal -->
+    <ExtensionImportModal
+      :open="importModalOpen"
+      :initial-tab="importInitialTab"
+      @close="importModalOpen = false"
+      @imported="handleImported"
+    />
 
     <!-- Create / Edit Modal for MCP & SKILL.md -->
     <Teleport to="body">

@@ -209,6 +209,69 @@ public class PythonEngineClient {
         }
     }
 
+    public PythonMemoryExtractResponse extractMemories(Map<String, Object> payload) {
+        try {
+            PythonMemoryExtractResponse resp = pythonEngineWebClient.post()
+                    .uri("/internal/v1/memory/extract")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(payload)
+                    .retrieve()
+                    .bodyToMono(PythonMemoryExtractResponse.class)
+                    .timeout(Duration.ofSeconds(25))
+                    .block();
+            return resp != null ? resp : new PythonMemoryExtractResponse(List.of());
+        } catch (Exception ex) {
+            log.debug("Python memory extraction skipped/failed: {}", ex.getMessage());
+            return new PythonMemoryExtractResponse(List.of());
+        }
+    }
+
+    public PythonContextCompressResponse compressContext(Map<String, Object> payload) {
+        try {
+            PythonContextCompressResponse resp = pythonEngineWebClient.post()
+                    .uri("/internal/v1/memory/compress-context")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(payload)
+                    .retrieve()
+                    .bodyToMono(PythonContextCompressResponse.class)
+                    .timeout(Duration.ofSeconds(30))
+                    .block();
+            return resp;
+        } catch (Exception ex) {
+            log.warn("Python context compression failed: {}", ex.getMessage());
+            return null;
+        }
+    }
+
+    public PythonPetChatResponse petChat(Map<String, Object> payload) {
+        try {
+            PythonPetChatResponse resp = pythonEngineWebClient.post()
+                    .uri("/internal/v1/pet/chat")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(payload)
+                    .retrieve()
+                    .bodyToMono(PythonPetChatResponse.class)
+                    .timeout(Duration.ofSeconds(25))
+                    .block();
+            if (resp == null || resp.reply() == null || resp.reply().isBlank()) {
+                throw new BizException(ErrorCode.UPSTREAM_ERROR, "Yuu 酱刚刚走了下神，请稍后再试");
+            }
+            return resp;
+        } catch (WebClientResponseException ex) {
+            log.warn("Python pet chat HTTP {}: {}", ex.getStatusCode().value(), ex.getMessage());
+            if (ex.getStatusCode().value() == 403) {
+                throw new BizException(ErrorCode.FORBIDDEN, "内部服务鉴权失败");
+            }
+            String message = extractPythonErrorMessage(ex.getResponseBodyAsString(), "Yuu 酱对话服务暂时繁忙，请稍后再试");
+            throw new BizException(ErrorCode.UPSTREAM_ERROR, message);
+        } catch (BizException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.warn("Python pet chat failed: {}", ex.getMessage());
+            throw new BizException(ErrorCode.UPSTREAM_ERROR, "连接 AI 引擎失败，请稍后再和 Yuu 酱聊天");
+        }
+    }
+
     private Flux<ServerSentEvent<String>> streamInternalSse(String uri, Map<String, Object> payload) {
         return pythonEngineWebClient.post()
                 .uri(uri)
@@ -309,6 +372,31 @@ public class PythonEngineClient {
             @JsonProperty("server_name") String serverName,
             List<PythonMcpTool> tools,
             String error
+    ) {
+    }
+
+    public record PythonMemoryOp(
+            String action,
+            String category,
+            String content,
+            @JsonProperty("target_id") Long targetId
+    ) {
+    }
+
+    public record PythonMemoryExtractResponse(
+            List<PythonMemoryOp> operations
+    ) {
+    }
+
+    public record PythonContextCompressResponse(
+            String summary,
+            @JsonProperty("used_fallback") boolean usedFallback
+    ) {
+    }
+
+    public record PythonPetChatResponse(
+            String reply,
+            String mood
     ) {
     }
 }

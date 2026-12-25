@@ -3,6 +3,7 @@ import ChatView from '@/views/ChatView.vue'
 import MapExploreView from '@/views/MapExploreView.vue'
 import ImagesView from '@/views/ImagesView.vue'
 import ExtensionsView from '@/views/ExtensionsView.vue'
+import PetDemoView from '@/views/PetDemoView.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -34,6 +35,12 @@ const router = createRouter({
       name: 'extensions',
       component: ExtensionsView,
       meta: { title: '插件与 Skill' },
+    },
+    {
+      path: '/pet-demo',
+      name: 'pet-demo',
+      component: PetDemoView,
+      meta: { title: 'Yuu 酱宠物调试台' },
     },
   ],
 })

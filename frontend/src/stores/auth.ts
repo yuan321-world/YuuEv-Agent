@@ -20,6 +20,7 @@ export const useAuthStore = defineStore('auth', () => {
   const bootstrapping = ref(false)
   const modalOpen = ref(false)
   const modalTab = ref<AuthModalTab>('login')
+  const usageModalOpen = ref(false)
   const oauthNotice = ref<string | null>(null)
 
   const isAuthenticated = computed(() => Boolean(accessToken.value && user.value))
@@ -31,6 +32,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   const closeModal = (): void => {
     modalOpen.value = false
+  }
+
+  const openUsageModal = (): void => {
+    usageModalOpen.value = true
+  }
+
+  const closeUsageModal = (): void => {
+    usageModalOpen.value = false
   }
 
   const applyAuthToken = (payload: AuthTokenVO): void => {
@@ -46,6 +55,7 @@ export const useAuthStore = defineStore('auth', () => {
   const clearSession = (): void => {
     accessToken.value = null
     user.value = null
+    usageModalOpen.value = false
     setAccessToken(null)
   }
 
@@ -117,10 +127,13 @@ export const useAuthStore = defineStore('auth', () => {
     bootstrapping,
     modalOpen,
     modalTab,
+    usageModalOpen,
     oauthNotice,
     isAuthenticated,
     openModal,
     closeModal,
+    openUsageModal,
+    closeUsageModal,
     applyAuthToken,
     clearSession,
     bootstrapSession,

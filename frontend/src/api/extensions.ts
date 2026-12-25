@@ -1,4 +1,4 @@
-import { apiRequest } from '@/api/http'
+import { ApiError, apiRequest, getAccessToken, refreshAuthSession } from '@/api/http'
 
 export type ExtensionItemType = 'PLUGIN' | 'MCP' | 'SKILL'
 
@@ -36,6 +36,18 @@ export interface McpProbeVO {
   serverName: string | null
   tools: McpToolItem[]
   error: string | null
+}
+
+export interface ExtensionSkippedItem {
+  code: string
+  name: string
+  reason: string
+}
+
+export interface ExtensionImportResultVO {
+  imported: ExtensionVO[]
+  skipped: ExtensionSkippedItem[]
+  notes: string[]
 }
 
 export function fetchExtensions(): Promise<ExtensionVO[]> {
@@ -82,4 +94,116 @@ export function probeMcpApi(
       headers: headers && Object.keys(headers).length > 0 ? headers : undefined,
     },
   })
+}
+
+export function importSkillPackageApi(
+  file: File,
+  overwrite = false
+): Promise<ExtensionImportResultVO> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('overwrite', String(overwrite))
+  return apiRequest<ExtensionImportResultVO>('/api/extensions/import/skill', {
+    method: 'POST',
+    body: form,
+  })
+}
+
+export function importMcpJsonApi(
+  json: string,
+  overwrite = false
+): Promise<ExtensionImportResultVO> {
+  return apiRequest<ExtensionImportResultVO>('/api/extensions/import/mcp', {
+    method: 'POST',
+    body: { json, overwrite },
+  })
+}
+
+function parseFilenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback
+  const utf8Match = header.match(/filename\*=UTF-8''([^;]+)/i)
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim())
+    } catch {
+      return fallback
+    }
+  }
+  const plainMatch = header.match(/filename="?([^";]+)"?/i)
+  return plainMatch?.[1]?.trim() || fallback
+}
+
+async function downloadAuthedFile(
+  url: string,
+  fallbackFilename: string,
+  allowRetry = true
+): Promise<{ blob: Blob; filename: string }> {
+  const headers = new Headers()
+  const token = getAccessToken()
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+  })
+
+  if (resp.status === 401 && allowRetry) {
+    const renewed = await refreshAuthSession()
+    if (renewed) {
+      return downloadAuthedFile(url, fallbackFilename, false)
+    }
+  }
+
+  if (!resp.ok) {
+    const ct = resp.headers.get('content-type') || ''
+    if (ct.includes('application/json')) {
+      const errJson = (await resp.json()) as { code?: number; message?: string }
+      throw new ApiError(errJson.code ?? resp.status, errJson.message || '导出失败', resp.status)
+    }
+    throw new ApiError(resp.status, `导出失败（HTTP ${resp.status}）`, resp.status)
+  }
+
+  const blob = await resp.blob()
+  const filename = parseFilenameFromDisposition(
+    resp.headers.get('content-disposition'),
+    fallbackFilename
+  )
+  return { blob, filename }
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = objectUrl
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+}
+
+export async function exportSkillFileApi(
+  id: number,
+  code: string,
+  format: 'md' | 'zip'
+): Promise<string> {
+  const fallback = format === 'zip' ? `${code}-skill.zip` : `${code}.md`
+  const { blob, filename } = await downloadAuthedFile(
+    `/api/extensions/${id}/export?format=${format}`,
+    fallback
+  )
+  triggerBlobDownload(blob, filename)
+  return filename
+}
+
+export async function exportMcpJsonFileApi(): Promise<string> {
+  const { blob, filename } = await downloadAuthedFile(
+    '/api/extensions/export/mcp',
+    'yuuev-mcp-servers.json'
+  )
+  triggerBlobDownload(blob, filename)
+  return filename
 }

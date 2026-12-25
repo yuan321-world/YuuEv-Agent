@@ -2,6 +2,7 @@ package com.yuuev.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuuev.client.PythonEngineClient;
@@ -13,9 +14,12 @@ import com.yuuev.dto.GenerateImageRequest;
 import com.yuuev.entity.ChatMessage;
 import com.yuuev.entity.ChatSession;
 import com.yuuev.entity.SysUser;
+import com.yuuev.entity.UserMemory;
 import com.yuuev.mapper.ChatMessageMapper;
 import com.yuuev.mapper.ChatSessionMapper;
 import com.yuuev.mapper.SysUserMapper;
+import com.yuuev.vo.ChatSourceVO;
+import com.yuuev.vo.ContextCompressVO;
 import com.yuuev.vo.GeneratedImageVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -48,6 +52,7 @@ public class ChatStreamService {
     public static final String GUEST_QUOTA_PREFIX = "yuuev:guest:quota:";
     private static final DateTimeFormatter DAY_FMT = DateTimeFormatter.BASIC_ISO_DATE;
     private static final int MAX_CONTEXT_MESSAGES = 20;
+    private static final TypeReference<List<ChatSourceVO>> SOURCE_LIST_TYPE = new TypeReference<>() {};
 
     private final ChatSessionService chatSessionService;
     private final ChatSessionMapper sessionMapper;
@@ -57,6 +62,8 @@ public class ChatStreamService {
     private final FreeDefaultProviderService freeDefaultProviderService;
     private final ImageService imageService;
     private final ExtensionService extensionService;
+    private final UserMemoryService userMemoryService;
+    private final ContextCompressionService contextCompressionService;
     private final PythonEngineClient pythonEngineClient;
     private final StringRedisTemplate redisTemplate;
     private final AppProperties properties;
@@ -73,6 +80,8 @@ public class ChatStreamService {
             FreeDefaultProviderService freeDefaultProviderService,
             ImageService imageService,
             ExtensionService extensionService,
+            UserMemoryService userMemoryService,
+            ContextCompressionService contextCompressionService,
             PythonEngineClient pythonEngineClient,
             StringRedisTemplate redisTemplate,
             AppProperties properties,
@@ -86,6 +95,8 @@ public class ChatStreamService {
         this.freeDefaultProviderService = freeDefaultProviderService;
         this.imageService = imageService;
         this.extensionService = extensionService;
+        this.userMemoryService = userMemoryService;
+        this.contextCompressionService = contextCompressionService;
         this.pythonEngineClient = pythonEngineClient;
         this.redisTemplate = redisTemplate;
         this.properties = properties;
@@ -103,6 +114,15 @@ public class ChatStreamService {
         if (req.isEnableWebSearch() && currentUserId != null
                 && !extensionService.isPluginEnabled(currentUserId, "web_search")) {
             throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用联网实时检索插件，请先重新启用");
+        }
+
+        if (req.isEnableBrowserUse()) {
+            if (currentUserId == null) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "浏览器自主操控模式需要先登录账号");
+            }
+            if (!extensionService.isPluginEnabled(currentUserId, "browser_use")) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "你已在「插件与 Skill」中心停用「浏览器自主操作」插件，请先重新启用");
+            }
         }
 
         Integer guestRemaining = null;
@@ -129,6 +149,7 @@ public class ChatStreamService {
         Long persistedUserMessageId = null;
         List<Map<String, String>> contextMessages = new ArrayList<>();
         String preferenceText = null;
+        boolean syncCompressed = false;
 
         if (currentUserId != null) {
             SysUser user = sysUserMapper.selectById(currentUserId);
@@ -146,23 +167,42 @@ public class ChatStreamService {
                             .eq(ChatMessage::getSessionId, persistedSession.getId())
                             .eq(ChatMessage::getUserId, currentUserId)
                             .ge(ChatMessage::getId, req.getTruncateFromMessageId()));
+                    Long summaryBoundary = persistedSession.getSummaryUntilMsgId();
+                    if (summaryBoundary != null && summaryBoundary > 0L
+                            && req.getTruncateFromMessageId() <= summaryBoundary) {
+                        persistedSession.setContextSummary(null);
+                        persistedSession.setSummaryUntilMsgId(0L);
+                    }
                 }
-                List<ChatMessage> historyRows = messageMapper.selectList(
-                        new LambdaQueryWrapper<ChatMessage>()
-                                .eq(ChatMessage::getSessionId, persistedSession.getId())
-                                .eq(ChatMessage::getUserId, currentUserId)
-                                .orderByDesc(ChatMessage::getId)
-                                .last("LIMIT " + MAX_CONTEXT_MESSAGES)
-                );
-                for (int i = historyRows.size() - 1; i >= 0; i--) {
-                    ChatMessage row = historyRows.get(i);
+                List<ChatMessage> uncompressedRows =
+                        contextCompressionService.listUncompressedMessages(currentUserId, persistedSession);
+                if (contextCompressionService.needsCompression(uncompressedRows)) {
+                    ContextCompressVO compressed = contextCompressionService.compressIfNeeded(
+                            currentUserId,
+                            persistedSession,
+                            endpoint.baseUrl(),
+                            endpoint.apiKey(),
+                            endpoint.modelId(),
+                            false
+                    );
+                    if (compressed != null && compressed.isCompressed()) {
+                        syncCompressed = true;
+                        uncompressedRows = contextCompressionService.listUncompressedMessages(currentUserId, persistedSession);
+                    }
+                }
+                int startIdx = Math.max(0, uncompressedRows.size() - MAX_CONTEXT_MESSAGES);
+                for (int i = startIdx; i < uncompressedRows.size(); i++) {
+                    ChatMessage row = uncompressedRows.get(i);
                     contextMessages.add(Map.of("role", row.getRole(), "content", row.getContent()));
                 }
-                if ("新对话".equals(persistedSession.getTitle()) && historyRows.isEmpty()) {
+                boolean hasNoHistory = uncompressedRows.isEmpty()
+                        && (persistedSession.getContextSummary() == null || persistedSession.getContextSummary().isBlank());
+                if ("新对话".equals(persistedSession.getTitle()) && hasNoHistory) {
                     persistedSession.setTitle(chatSessionService.deriveTitleFromContent(req.getContent()));
                 }
                 persistedSession.setModelId(endpoint.modelId());
                 persistedSession.setReasoningEffort(effort);
+                persistedSession.setIsArchived(0);
                 persistedSession.setUpdatedAt(LocalDateTime.now());
                 sessionMapper.updateById(persistedSession);
             } else {
@@ -172,6 +212,8 @@ public class ChatStreamService {
                 persistedSession.setModelId(endpoint.modelId());
                 persistedSession.setReasoningEffort(effort);
                 persistedSession.setIsPinned(0);
+                persistedSession.setIsArchived(0);
+                persistedSession.setSummaryUntilMsgId(0L);
                 persistedSession.setCreatedAt(LocalDateTime.now());
                 persistedSession.setUpdatedAt(LocalDateTime.now());
                 sessionMapper.insert(persistedSession);
@@ -198,7 +240,8 @@ public class ChatStreamService {
             }
         }
 
-        contextMessages.add(Map.of("role", "user", "content", req.getContent().trim()));
+        String trimmedUserPrompt = req.getContent().trim();
+        contextMessages.add(Map.of("role", "user", "content", trimmedUserPrompt));
 
         Map<String, Object> pythonPayload = new LinkedHashMap<>();
         pythonPayload.put("request_id", requestId);
@@ -212,6 +255,60 @@ public class ChatStreamService {
         if (preferenceText != null && !preferenceText.isBlank()) {
             pythonPayload.put("preference_text", preferenceText);
         }
+
+        // Three-tier memory injection (strictly disabled for guests and temporary/incognito sessions)
+        List<ChatSourceVO> memorySources = new ArrayList<>();
+        if (persist) {
+            if (persistedSession != null
+                    && persistedSession.getContextSummary() != null
+                    && !persistedSession.getContextSummary().isBlank()) {
+                pythonPayload.put("context_summary", persistedSession.getContextSummary());
+            }
+
+            List<UserMemory> enabledMemories = userMemoryService.listEnabledMemories(currentUserId);
+            if (enabledMemories != null && !enabledMemories.isEmpty()) {
+                List<Map<String, String>> memPayload = enabledMemories.stream()
+                        .map(m -> Map.of(
+                                "category", m.getCategory() != null ? m.getCategory() : "FACT",
+                                "content", m.getContent() != null ? m.getContent() : ""
+                        ))
+                        .toList();
+                pythonPayload.put("long_term_memories", memPayload);
+            }
+
+            if (extensionService.isPluginEnabled(currentUserId, "memory_recall")) {
+                List<UserMemoryService.HistoryRecallItem> recalls = userMemoryService.searchHistorySnippets(
+                        currentUserId,
+                        persistedSession != null ? persistedSession.getId() : null,
+                        trimmedUserPrompt
+                );
+                if (recalls != null && !recalls.isEmpty()) {
+                    List<Map<String, Object>> recallPayloads = new ArrayList<>();
+                    Map<Long, ChatSourceVO> uniqueMemorySources = new LinkedHashMap<>();
+                    for (UserMemoryService.HistoryRecallItem rec : recalls) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("session_id", rec.sessionId());
+                        item.put("session_title", rec.sessionTitle());
+                        item.put("date_label", rec.dateLabel());
+                        item.put("snippet", rec.snippet());
+                        recallPayloads.add(item);
+
+                        uniqueMemorySources.putIfAbsent(
+                                rec.sessionId(),
+                                ChatSourceVO.builder()
+                                        .label("记忆库 · " + rec.sessionTitle())
+                                        .url("")
+                                        .sessionId(rec.sessionId())
+                                        .kind("memory")
+                                        .build()
+                        );
+                    }
+                    pythonPayload.put("history_recalls", recallPayloads);
+                    memorySources.addAll(uniqueMemorySources.values());
+                }
+            }
+        }
+
         if (!attachments.isEmpty()) {
             pythonPayload.put("attachments", chatSessionService.toPythonAttachmentPayloads(attachments));
         }
@@ -220,6 +317,11 @@ public class ChatStreamService {
 
         pythonPayload.put("enable_web_search", req.isEnableWebSearch());
         pythonPayload.put("enable_image_gen", req.isEnableImageGen());
+        pythonPayload.put("enable_browser_use", req.isEnableBrowserUse());
+        int browserMaxSteps = (req.getBrowserMaxSteps() != null)
+                ? Math.max(1, Math.min(12, req.getBrowserMaxSteps()))
+                : 12;
+        pythonPayload.put("browser_max_steps", browserMaxSteps);
         pythonPayload.put("enabled_plugins", activeExts.enabledPlugins());
         if (!activeExts.activeSkills().isEmpty()) {
             pythonPayload.put("active_skills", activeExts.activeSkills());
@@ -239,6 +341,7 @@ public class ChatStreamService {
 
         final ChatSession finalSession = persistedSession;
         final Integer finalGuestRemaining = guestRemaining;
+        final List<ChatSourceVO> finalMemorySources = List.copyOf(memorySources);
 
         Runnable persistPartialIfNeeded = () -> {
             if (!persist || finalSession == null) {
@@ -279,6 +382,34 @@ public class ChatStreamService {
         }
         sendJsonEvent(emitter, "status", initStatus);
 
+        if (syncCompressed) {
+            Map<String, Object> compStatus = new LinkedHashMap<>();
+            compStatus.put("requestId", requestId);
+            compStatus.put("stage", "context_compressed");
+            compStatus.put("text", "已自动压缩较早对话上下文，保留核心记忆与最近轮次");
+            if (finalSession != null) {
+                compStatus.put("sessionId", finalSession.getId());
+            }
+            sendJsonEvent(emitter, "status", compStatus);
+        }
+
+        if (!finalMemorySources.isEmpty()) {
+            Map<String, Object> memStatus = new LinkedHashMap<>();
+            memStatus.put("requestId", requestId);
+            memStatus.put("stage", "memory_recall");
+            memStatus.put("text", "已关联 " + finalMemorySources.size() + " 段历史对话记忆");
+            if (finalSession != null) {
+                memStatus.put("sessionId", finalSession.getId());
+            }
+            sendJsonEvent(emitter, "status", memStatus);
+
+            String memSourcesJson = writeSourcesJson(finalMemorySources);
+            if (memSourcesJson != null) {
+                sourcesJsonRef.set(memSourcesJson);
+                sendRawEvent(emitter, "sources", memSourcesJson);
+            }
+        }
+
         Disposable subscription = pythonEngineClient.streamChat(pythonPayload).subscribe(
                 sse -> handleUpstreamEvent(
                         sse,
@@ -287,6 +418,9 @@ public class ChatStreamService {
                         persist,
                         finalSession,
                         currentUserId,
+                        trimmedUserPrompt,
+                        endpoint,
+                        finalMemorySources,
                         finalGuestRemaining,
                         contentBuf,
                         cotBuf,
@@ -322,6 +456,13 @@ public class ChatStreamService {
                                     sourcesJsonRef.get(),
                                     promptTokensRef.get(),
                                     completionTokensRef.get()
+                            );
+                            triggerPostReplyMemoryTasks(
+                                    currentUserId,
+                                    finalSession,
+                                    trimmedUserPrompt,
+                                    contentBuf.toString(),
+                                    endpoint
                             );
                         }
                         emitDoneFrame(emitter, msgId, finalSession, promptTokensRef.get(), completionTokensRef.get(), false, finalGuestRemaining);
@@ -359,6 +500,7 @@ public class ChatStreamService {
                             .eq(ChatMessage::getUserId, currentUserId)
                             .ge(ChatMessage::getId, req.getTruncateFromMessageId()));
                 }
+                persistedSession.setIsArchived(0);
                 persistedSession.setUpdatedAt(LocalDateTime.now());
                 sessionMapper.updateById(persistedSession);
             } else {
@@ -368,6 +510,8 @@ public class ChatStreamService {
                 persistedSession.setModelId(FreeDefaultProviderService.FREE_ZHIPU_IMAGE_MODEL);
                 persistedSession.setReasoningEffort("none");
                 persistedSession.setIsPinned(0);
+                persistedSession.setIsArchived(0);
+                persistedSession.setSummaryUntilMsgId(0L);
                 persistedSession.setCreatedAt(LocalDateTime.now());
                 persistedSession.setUpdatedAt(LocalDateTime.now());
                 sessionMapper.insert(persistedSession);
@@ -406,6 +550,17 @@ public class ChatStreamService {
                 imgReq.setPrompt(req.getContent().trim());
                 imgReq.setAspectRatio(req.getImageAspectRatio() != null ? req.getImageAspectRatio() : "1:1");
                 imgReq.setSessionId(finalSession != null ? finalSession.getId() : null);
+                if (req.getImageProviderId() != null) {
+                    imgReq.setProviderId(req.getImageProviderId());
+                    imgReq.setModelId(req.getImageModelId());
+                } else if (req.getImageFreeProviderCode() != null && !req.getImageFreeProviderCode().isBlank()) {
+                    imgReq.setFreeProviderCode(req.getImageFreeProviderCode().trim());
+                    imgReq.setModelId(req.getImageModelId());
+                } else if (req.getFreeProviderCode() != null && !req.getFreeProviderCode().isBlank()) {
+                    imgReq.setFreeProviderCode(req.getFreeProviderCode().trim());
+                } else if (req.getImageModelId() != null && !req.getImageModelId().isBlank()) {
+                    imgReq.setModelId(req.getImageModelId().trim());
+                }
                 GeneratedImageVO img = imageService.generateAndSave(currentUserId, imgReq);
 
                 Map<String, Object> imgEvent = new LinkedHashMap<>();
@@ -531,6 +686,9 @@ public class ChatStreamService {
             boolean persist,
             ChatSession session,
             Long userId,
+            String userPrompt,
+            ResolvedEndpoint endpoint,
+            List<ChatSourceVO> memorySources,
             Integer guestRemaining,
             StringBuilder contentBuf,
             StringBuilder cotBuf,
@@ -577,10 +735,12 @@ public class ChatStreamService {
                     sendJsonEvent(emitter, "status", statusObj);
                 }
                 case "sources" -> {
-                    sourcesJsonRef.set(rawData);
-                    sendRawEvent(emitter, "sources", rawData);
+                    String mergedJson = mergeSourcesJson(rawData, memorySources);
+                    sourcesJsonRef.set(mergedJson);
+                    sendRawEvent(emitter, "sources", mergedJson);
                 }
                 case "image" -> sendRawEvent(emitter, "image", rawData);
+                case "browser_frame" -> sendRawEvent(emitter, "browser_frame", rawData);
                 case "error" -> {
                     if (finalized.compareAndSet(false, true)) {
                         sendRawEvent(emitter, "error", rawData);
@@ -608,6 +768,15 @@ public class ChatStreamService {
                                     promptTokens,
                                     completionTokens
                             );
+                            if (!stopped && contentBuf.length() > 0) {
+                                triggerPostReplyMemoryTasks(
+                                        userId,
+                                        session,
+                                        userPrompt,
+                                        contentBuf.toString(),
+                                        endpoint
+                                );
+                            }
                         }
                         emitDoneFrame(emitter, messageId, session, promptTokens, completionTokens, stopped, guestRemaining);
                         emitter.complete();
@@ -620,6 +789,66 @@ public class ChatStreamService {
             }
         } catch (Exception ex) {
             log.debug("Failed to forward SSE frame {}: {}", eventName, ex.getMessage());
+        }
+    }
+
+    private void triggerPostReplyMemoryTasks(
+            Long userId,
+            ChatSession session,
+            String userPrompt,
+            String assistantContent,
+            ResolvedEndpoint endpoint
+    ) {
+        if (userId == null || session == null || session.getId() == null) {
+            return;
+        }
+        userMemoryService.extractAndPersistAsync(
+                userId,
+                session.getId(),
+                userPrompt,
+                assistantContent,
+                endpoint.baseUrl(),
+                endpoint.apiKey(),
+                endpoint.modelId()
+        );
+        contextCompressionService.compressInBackgroundIfNeeded(
+                userId,
+                session.getId(),
+                endpoint.baseUrl(),
+                endpoint.apiKey(),
+                endpoint.modelId()
+        );
+    }
+
+    private String mergeSourcesJson(String rawUpstreamJson, List<ChatSourceVO> memorySources) {
+        if (memorySources == null || memorySources.isEmpty()) {
+            return rawUpstreamJson;
+        }
+        try {
+            List<ChatSourceVO> upstream = objectMapper.readValue(rawUpstreamJson, SOURCE_LIST_TYPE);
+            List<ChatSourceVO> merged = new ArrayList<>();
+            if (upstream != null) {
+                for (ChatSourceVO src : upstream) {
+                    if (src != null) {
+                        if (src.getKind() == null || src.getKind().isBlank()) {
+                            src.setKind("web");
+                        }
+                        merged.add(src);
+                    }
+                }
+            }
+            merged.addAll(memorySources);
+            return objectMapper.writeValueAsString(merged);
+        } catch (Exception ex) {
+            return rawUpstreamJson;
+        }
+    }
+
+    private String writeSourcesJson(List<ChatSourceVO> sources) {
+        try {
+            return objectMapper.writeValueAsString(sources);
+        } catch (Exception ex) {
+            return null;
         }
     }
 
@@ -725,6 +954,10 @@ public class ChatStreamService {
         if (session != null) {
             payload.put("sessionId", session.getId());
             payload.put("sessionTitle", session.getTitle());
+            if (session.getContextSummary() != null && !session.getContextSummary().isBlank()) {
+                payload.put("contextSummary", session.getContextSummary());
+                payload.put("summaryUntilMsgId", session.getSummaryUntilMsgId() != null ? session.getSummaryUntilMsgId() : 0L);
+            }
         }
         payload.put("usage", Map.of(
                 "promptTokens", promptTokens,

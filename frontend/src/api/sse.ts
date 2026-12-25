@@ -1,5 +1,6 @@
 import { getAccessToken, refreshAuthSession } from '@/api/http'
 import type {
+  SseBrowserFramePayload,
   SseDeltaPayload,
   SseDonePayload,
   SseImagePayload,
@@ -13,6 +14,7 @@ export interface SseHandlers {
   onToken?: (payload: SseDeltaPayload) => void
   onSources?: (payload: SseSourceItem[]) => void
   onImage?: (payload: SseImagePayload) => void
+  onBrowserFrame?: (payload: SseBrowserFramePayload) => void
   onPlaceCard?: (payload: Record<string, unknown>) => void
   onDone?: (payload: SseDonePayload) => void
   onError?: (error: Error) => void
@@ -157,6 +159,9 @@ function dispatchSseBlock(
         break
       case 'image':
         handlers.onImage?.(parsed as SseImagePayload)
+        break
+      case 'browser_frame':
+        handlers.onBrowserFrame?.(parsed as SseBrowserFramePayload)
         break
       case 'place_card':
         handlers.onPlaceCard?.(parsed as Record<string, unknown>)

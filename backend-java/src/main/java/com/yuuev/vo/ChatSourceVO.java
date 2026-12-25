@@ -12,4 +12,6 @@ import lombok.NoArgsConstructor;
 public class ChatSourceVO {
     private String label;
     private String url;
+    private Long sessionId;
+    private String kind;
 }

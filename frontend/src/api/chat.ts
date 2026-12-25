@@ -8,8 +8,21 @@ export interface ChatSessionVO {
   modelId: string | null
   reasoningEffort: ReasoningEffort
   pinned: boolean
+  archived: boolean
+  contextSummary: string | null
+  summaryUntilMsgId: number
   createdAt: string
   updatedAt: string
+}
+
+export interface ContextCompressVO {
+  sessionId: number
+  compressed: boolean
+  contextSummary: string | null
+  summaryUntilMsgId: number
+  compressedCount: number
+  keptRecentCount: number
+  message: string
 }
 
 export interface ChatAttachmentVO {
@@ -36,9 +49,16 @@ export interface ChatMessageVO {
   createdAt: string
 }
 
-export function fetchChatSessions(q?: string): Promise<ChatSessionVO[]> {
-  const suffix = q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''
-  return apiRequest<ChatSessionVO[]>(`/api/chat/sessions${suffix}`)
+export function fetchChatSessions(q?: string, archived = false): Promise<ChatSessionVO[]> {
+  const params = new URLSearchParams()
+  if (q && q.trim()) {
+    params.set('q', q.trim())
+  }
+  if (archived) {
+    params.set('archived', 'true')
+  }
+  const qs = params.toString()
+  return apiRequest<ChatSessionVO[]>(`/api/chat/sessions${qs ? `?${qs}` : ''}`)
 }
 
 export function createChatSession(payload?: {
@@ -57,6 +77,7 @@ export function updateChatSession(
   payload: {
     title?: string
     pinned?: boolean
+    archived?: boolean
     modelId?: string
     reasoningEffort?: ReasoningEffort
   }
@@ -75,6 +96,17 @@ export function deleteChatSession(id: number): Promise<void> {
 
 export function fetchSessionMessages(sessionId: number): Promise<ChatMessageVO[]> {
   return apiRequest<ChatMessageVO[]>(`/api/chat/sessions/${sessionId}/messages`)
+}
+
+export function compressChatSession(
+  sessionId: number,
+  focus?: string
+): Promise<ContextCompressVO> {
+  const trimmed = focus?.trim()
+  return apiRequest<ContextCompressVO>(`/api/chat/sessions/${sessionId}/compress`, {
+    method: 'POST',
+    body: trimmed ? { focus: trimmed } : {},
+  })
 }
 
 export function uploadChatAttachment(file: File): Promise<ChatAttachmentVO> {

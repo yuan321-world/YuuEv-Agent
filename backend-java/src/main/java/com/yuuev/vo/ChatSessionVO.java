@@ -13,6 +13,9 @@ public class ChatSessionVO {
     private final String modelId;
     private final String reasoningEffort;
     private final boolean pinned;
+    private final boolean archived;
+    private final String contextSummary;
+    private final Long summaryUntilMsgId;
     private final LocalDateTime createdAt;
     private final LocalDateTime updatedAt;
 }

@@ -2,14 +2,17 @@ package com.yuuev.controller;
 
 import com.yuuev.common.Result;
 import com.yuuev.dto.ChatStreamRequest;
+import com.yuuev.dto.CompressContextRequest;
 import com.yuuev.dto.CreateSessionRequest;
 import com.yuuev.dto.UpdateSessionRequest;
 import com.yuuev.security.AuthUserPrincipal;
 import com.yuuev.service.ChatSessionService;
 import com.yuuev.service.ChatStreamService;
+import com.yuuev.service.ContextCompressionService;
 import com.yuuev.vo.ChatAttachmentVO;
 import com.yuuev.vo.ChatMessageVO;
 import com.yuuev.vo.ChatSessionVO;
+import com.yuuev.vo.ContextCompressVO;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
@@ -34,21 +37,25 @@ public class ChatController {
 
     private final ChatSessionService chatSessionService;
     private final ChatStreamService chatStreamService;
+    private final ContextCompressionService contextCompressionService;
 
     public ChatController(
             ChatSessionService chatSessionService,
-            ChatStreamService chatStreamService
+            ChatStreamService chatStreamService,
+            ContextCompressionService contextCompressionService
     ) {
         this.chatSessionService = chatSessionService;
         this.chatStreamService = chatStreamService;
+        this.contextCompressionService = contextCompressionService;
     }
 
     @GetMapping("/sessions")
     public Result<List<ChatSessionVO>> listSessions(
             @AuthenticationPrincipal AuthUserPrincipal principal,
-            @RequestParam(value = "q", required = false) String q
+            @RequestParam(value = "q", required = false) String q,
+            @RequestParam(value = "archived", required = false, defaultValue = "false") Boolean archived
     ) {
-        return Result.ok(chatSessionService.listSessions(principal.userId(), q));
+        return Result.ok(chatSessionService.listSessions(principal.userId(), q, archived));
     }
 
     @PostMapping("/sessions")
@@ -83,6 +90,16 @@ public class ChatController {
             @PathVariable("id") Long id
     ) {
         return Result.ok(chatSessionService.listMessages(principal.userId(), id));
+    }
+
+    @PostMapping("/sessions/{id}/compress")
+    public Result<ContextCompressVO> compressSession(
+            @AuthenticationPrincipal AuthUserPrincipal principal,
+            @PathVariable("id") Long id,
+            @Valid @RequestBody(required = false) CompressContextRequest request
+    ) {
+        String focus = (request != null) ? request.getFocus() : null;
+        return Result.ok(contextCompressionService.compressSessionForUser(principal.userId(), id, focus));
     }
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

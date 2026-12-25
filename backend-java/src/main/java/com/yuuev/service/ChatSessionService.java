@@ -81,8 +81,14 @@ public class ChatSessionService {
     }
 
     public List<ChatSessionVO> listSessions(Long userId, String query) {
+        return listSessions(userId, query, false);
+    }
+
+    public List<ChatSessionVO> listSessions(Long userId, String query, Boolean archived) {
+        int archivedFlag = Boolean.TRUE.equals(archived) ? 1 : 0;
         LambdaQueryWrapper<ChatSession> wrapper = new LambdaQueryWrapper<ChatSession>()
-                .eq(ChatSession::getUserId, userId);
+                .eq(ChatSession::getUserId, userId)
+                .eq(ChatSession::getIsArchived, archivedFlag);
         if (query != null && !query.isBlank()) {
             wrapper.like(ChatSession::getTitle, query.trim());
         }
@@ -104,6 +110,8 @@ public class ChatSessionService {
                 ? req.getModelId().trim() : null);
         session.setReasoningEffort(normalizeEffort(req != null ? req.getReasoningEffort() : null));
         session.setIsPinned(0);
+        session.setIsArchived(0);
+        session.setSummaryUntilMsgId(0L);
         session.setCreatedAt(LocalDateTime.now());
         session.setUpdatedAt(LocalDateTime.now());
         sessionMapper.insert(session);
@@ -118,6 +126,14 @@ public class ChatSessionService {
         }
         if (req.getPinned() != null) {
             session.setIsPinned(req.getPinned() ? 1 : 0);
+        }
+        if (req.getArchived() != null) {
+            if (Boolean.TRUE.equals(req.getArchived())) {
+                session.setIsArchived(1);
+                session.setIsPinned(0);
+            } else {
+                session.setIsArchived(0);
+            }
         }
         if (req.getModelId() != null) {
             session.setModelId(req.getModelId().isBlank() ? null : req.getModelId().trim());
@@ -314,6 +330,9 @@ public class ChatSessionService {
                 .modelId(entity.getModelId())
                 .reasoningEffort(entity.getReasoningEffort())
                 .pinned(Integer.valueOf(1).equals(entity.getIsPinned()))
+                .archived(Integer.valueOf(1).equals(entity.getIsArchived()))
+                .contextSummary(entity.getContextSummary())
+                .summaryUntilMsgId(entity.getSummaryUntilMsgId() != null ? entity.getSummaryUntilMsgId() : 0L)
                 .createdAt(entity.getCreatedAt())
                 .updatedAt(entity.getUpdatedAt())
                 .build();

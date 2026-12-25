@@ -87,9 +87,12 @@ erDiagram
 | `model_id` | `VARCHAR(128)` | N | `NULL` | 该会话选用的模型 ID |
 | `reasoning_effort` | `VARCHAR(16)` | Y | `'high'` | 推理强度：`none` / `low` / `high` / `xhigh` |
 | `is_pinned` | `TINYINT` | Y | `0` | 是否置顶：`1` 是 / `0` 否 |
+| `is_archived` | `TINYINT` | Y | `0` | 是否归档：`1` 是 / `0` 否（归档后移出侧边栏主列表，保留完整记录与 Token 统计） |
+| `context_summary` | `TEXT` | N | `NULL` | 长对话滚动压缩摘要（保留目标、已定方案、关键代码/约束与未完事项） |
+| `summary_until_msg_id` | `BIGINT` | Y | `0` | 摘要已覆盖到的最大 `chat_message.id`（发给模型时拼「摘要 + 更大 ID 原文」） |
 | `created_at` / `updated_at` | `DATETIME` | Y | 当前时间 | 创建与最近活跃时间 |
 
-* **索引**：`INDEX idx_session_user_sort (user_id, is_pinned, updated_at)`
+* **索引**：`INDEX idx_session_user_sort (user_id, is_archived, is_pinned, updated_at)`
 
 ---
 
@@ -183,6 +186,21 @@ erDiagram
 | `created_at` / `updated_at` | `DATETIME` | Y | 当前时间 | 创建与更新时间 |
 
 * **索引**：`UNIQUE uk_ext_user_code (user_id, item_type, code)`
+
+---
+
+### 2.10 `user_memory` — 用户长期结构化记忆库表
+| 字段名 | 类型 | 必填 | 默认值 | 说明 |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `BIGINT` | Y | 自增 | 记忆 ID |
+| `user_id` | `BIGINT` | Y | - | 所属用户 ID（严格隔离，游客与无痕对话不落库） |
+| `category` | `VARCHAR(32)` | Y | `'FACT'` | 分类：`PROFILE` 个人背景 / `PREFERENCE` 偏好习惯 / `PROJECT` 项目信息 / `FACT` 其他事实 |
+| `content` | `VARCHAR(500)` | Y | - | 精炼单条长期事实文本 |
+| `source_session_id` | `BIGINT` | N | `NULL` | 自动提炼来源会话 ID（手动新增为 `NULL`） |
+| `enabled` | `TINYINT` | Y | `1` | 是否生效：`1` 启用 / `0` 停用 |
+| `created_at` / `updated_at` | `DATETIME` | Y | 当前时间 | 创建与更新时间 |
+
+* **索引**：`INDEX idx_memory_user_enabled (user_id, enabled, updated_at)`
 
 ---
 

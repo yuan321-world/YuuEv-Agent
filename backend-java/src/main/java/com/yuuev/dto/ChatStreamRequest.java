@@ -41,8 +41,20 @@ public class ChatStreamRequest {
 
     private boolean enableImageGen = false;
 
+    private boolean enableBrowserUse = false;
+
+    private Integer browserMaxSteps = 12;
+
     @Size(max = 16)
     private String imageAspectRatio = "1:1";
+
+    private Long imageProviderId;
+
+    @Size(max = 128)
+    private String imageModelId;
+
+    @Size(max = 32)
+    private String imageFreeProviderCode;
 
     private List<String> skillCodes;
 

@@ -6,10 +6,12 @@ import com.yuuev.common.BizException;
 import com.yuuev.common.ErrorCode;
 import com.yuuev.config.AppProperties;
 import com.yuuev.dto.ChatStreamRequest;
+import com.yuuev.dto.GenerateImageRequest;
 import com.yuuev.entity.ChatSession;
 import com.yuuev.mapper.ChatMessageMapper;
 import com.yuuev.mapper.ChatSessionMapper;
 import com.yuuev.mapper.SysUserMapper;
+import com.yuuev.vo.GeneratedImageVO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -25,7 +27,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -39,6 +43,8 @@ class ChatStreamServiceTest {
     private FreeDefaultProviderService freeDefaultProviderService;
     private ImageService imageService;
     private ExtensionService extensionService;
+    private UserMemoryService userMemoryService;
+    private ContextCompressionService contextCompressionService;
     private PythonEngineClient pythonEngineClient;
     private StringRedisTemplate redisTemplate;
     private ValueOperations<String, String> valueOps;
@@ -57,11 +63,17 @@ class ChatStreamServiceTest {
         when(extensionService.isPluginEnabled(any(), anyString())).thenReturn(true);
         when(extensionService.resolveActiveChatExtensions(any(), any())).thenReturn(
                 new ExtensionService.ActiveChatExtensions(
-                        java.util.List.of("amap_poi", "amap_route", "web_search", "image_gen", "vision_read"),
+                        java.util.List.of("amap_poi", "amap_route", "web_search", "image_gen", "vision_read", "memory_recall", "memory_auto_save"),
                         java.util.List.of(),
                         java.util.List.of()
                 )
         );
+        userMemoryService = mock(UserMemoryService.class);
+        when(userMemoryService.listEnabledMemories(any())).thenReturn(java.util.List.of());
+        when(userMemoryService.searchHistorySnippets(any(), any(), anyString())).thenReturn(java.util.List.of());
+        contextCompressionService = mock(ContextCompressionService.class);
+        when(contextCompressionService.listUncompressedMessages(any(), any())).thenReturn(java.util.List.of());
+        when(contextCompressionService.needsCompression(any())).thenReturn(false);
         pythonEngineClient = mock(PythonEngineClient.class);
         redisTemplate = mock(StringRedisTemplate.class);
         valueOps = mock(ValueOperations.class);
@@ -86,6 +98,8 @@ class ChatStreamServiceTest {
                 freeDefaultProviderService,
                 imageService,
                 extensionService,
+                userMemoryService,
+                contextCompressionService,
                 pythonEngineClient,
                 redisTemplate,
                 props,
@@ -133,6 +147,30 @@ class ChatStreamServiceTest {
         assertThat(cfg.get("api_key")).isEqualTo("zhipu-primary-test-key");
 
         verifyNoInteractions(sessionMapper, messageMapper);
+        verifyNoInteractions(userMemoryService, contextCompressionService);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void temporaryChatNeverReadsOrWritesMemoryOrCompression() {
+        when(pythonEngineClient.streamChat(any())).thenReturn(Flux.just(
+                ServerSentEvent.<String>builder().event("token").data("{\"delta\":\"Secret reply\"}").build(),
+                ServerSentEvent.<String>builder().event("done").data("{\"usage\":{\"promptTokens\":5,\"completionTokens\":3},\"stopped\":false}").build()
+        ));
+
+        ChatStreamRequest req = new ChatStreamRequest();
+        req.setContent("这是无痕临时对话，记得不要存进记忆库");
+        req.setTemporary(true);
+
+        SseEmitter emitter = chatStreamService.startStream(7L, "127.0.0.1", req);
+        assertThat(emitter).isNotNull();
+
+        ArgumentCaptor<Map<String, Object>> payloadCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(pythonEngineClient).streamChat(payloadCaptor.capture());
+        assertThat(payloadCaptor.getValue()).doesNotContainKey("long_term_memories");
+        assertThat(payloadCaptor.getValue()).doesNotContainKey("history_recalls");
+        assertThat(payloadCaptor.getValue()).doesNotContainKey("context_summary");
+        verifyNoInteractions(userMemoryService, contextCompressionService);
     }
 
     @Test
@@ -160,5 +198,51 @@ class ChatStreamServiceTest {
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode())
                 .isEqualTo(ErrorCode.BAD_REQUEST);
+    }
+
+    @Test
+    void browserUseRequiresAuthAndEnabledPlugin() {
+        ChatStreamRequest guestReq = new ChatStreamRequest();
+        guestReq.setContent("用浏览器搜一下 Vue 3 文档");
+        guestReq.setEnableBrowserUse(true);
+
+        assertThatThrownBy(() -> chatStreamService.startStream(null, "127.0.0.1", guestReq))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode())
+                .isEqualTo(ErrorCode.UNAUTHORIZED);
+
+        when(extensionService.isPluginEnabled(7L, "browser_use")).thenReturn(false);
+        assertThatThrownBy(() -> chatStreamService.startStream(7L, "127.0.0.1", guestReq))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode())
+                .isEqualTo(ErrorCode.BAD_REQUEST);
+    }
+
+    @Test
+    void chatImageGenerationForwardsFreeProviderCodeToImageService() {
+        when(imageService.generateAndSave(eq(7L), any(GenerateImageRequest.class))).thenReturn(
+                GeneratedImageVO.builder()
+                        .id(99L)
+                        .modelId(FreeDefaultProviderService.FREE_ZHIPU_IMAGE_MODEL)
+                        .aspectRatio("16:9")
+                        .url("/api/images/99/file?sig=ok")
+                        .prompt("画一只橘猫")
+                        .build()
+        );
+
+        ChatStreamRequest req = new ChatStreamRequest();
+        req.setContent("画一只橘猫");
+        req.setEnableImageGen(true);
+        req.setTemporary(true);
+        req.setImageAspectRatio("16:9");
+        req.setFreeProviderCode("zhipu");
+
+        SseEmitter emitter = chatStreamService.startStream(7L, "127.0.0.1", req);
+        assertThat(emitter).isNotNull();
+
+        ArgumentCaptor<GenerateImageRequest> imgReqCaptor = ArgumentCaptor.forClass(GenerateImageRequest.class);
+        verify(imageService, timeout(2000)).generateAndSave(eq(7L), imgReqCaptor.capture());
+        assertThat(imgReqCaptor.getValue().getFreeProviderCode()).isEqualTo("zhipu");
+        assertThat(imgReqCaptor.getValue().getAspectRatio()).isEqualTo("16:9");
     }
 }

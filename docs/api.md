@@ -73,6 +73,8 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 | Method & Path | 权限 | 说明 |
 | :--- | :---: | :--- |
 | `GET /api/user/profile` ｜ `PUT /api/user/profile` | 登录 | 获取/更新昵称、明暗主题 `themeMode`、个人偏好记忆 `preferenceText` |
+| `GET /api/user/memories` ｜ `POST /api/user/memories` ｜ `PATCH /api/user/memories/{id}` ｜ `DELETE /api/user/memories/{id}` ｜ `DELETE /api/user/memories` | 登录 | 管理个人长期结构化记忆条目（分类查看、手动新增、单条启停/编辑/删除、一键清空；严格 `user_id` 隔离，单用户上限 60 条） |
+| `GET /api/user/usage?days=7` | 登录 | 获取当前用户用量统计（支持 `days=1/7/30/0` 对应今日/近7天/近30天/全部，返回输入输出 Token、活跃会话/回复轮次、生图张数、地图收藏与行程数、分时段/每日趋势及模型分布，严格 `user_id` 隔离） |
 | `GET /api/user/api-providers` ｜ `POST /api/user/api-providers` | 登录 | 查询已保存 API 源（Key 脱敏展示）；新增或更新加密保存 |
 | `PUT /api/user/api-providers/{id}/activate` ｜ `DELETE /{id}` | 登录 | 切换激活服务商 / 删除服务商 |
 | `POST /api/user/api-providers/discover-models` | **公开/登录** | 传入 `baseUrl` + `apiKey`（或已保存 `providerId`），自动调用 `/v1/models` 并返回带 `[推理/视觉/生图]` 能力标签的模型列表（支持游客临时体验） |
@@ -81,11 +83,12 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 ### 2.3 极简对话（`/api/chat`）
 | Method & Path | 权限 | 说明 |
 | :--- | :---: | :--- |
-| `GET /api/chat/sessions?q=` ｜ `POST /api/chat/sessions` | 登录 | 搜索/拉取会话列表（置顶优先）；新建会话 |
-| `PATCH /api/chat/sessions/{id}` ｜ `DELETE /api/chat/sessions/{id}` | 登录 | 重命名、置顶/取消置顶、更新模型与推理强度 / 删除会话 |
+| `GET /api/chat/sessions?q=&archived=false` ｜ `POST /api/chat/sessions` | 登录 | 搜索/拉取会话列表（默认 `archived=false` 仅返回主列表置顶优先，`archived=true` 返回归档列表）；新建会话 |
+| `PATCH /api/chat/sessions/{id}` ｜ `DELETE /api/chat/sessions/{id}` | 登录 | 重命名、置顶/取消置顶、归档/取消归档（归档时自动清除置顶）、更新模型与推理强度 / 永久删除会话 |
+| `POST /api/chat/sessions/{id}/compress` | 登录 | 手动触发或强制刷新指定长对话的滚动上下文压缩摘要（可选请求体 `{"focus": "..."}` 指定侧重保留重点），返回最新 `contextSummary` 与覆盖边界 `summaryUntilMsgId` |
 | `GET /api/chat/sessions/{id}/messages` | 登录 | 查询指定会话的历史消息与思考链 |
 | `POST /api/chat/upload` | 登录 | 上传单个文档或图片附件，返回临时文件 ID 供对话引用 |
-| `POST /api/chat/stream` (`text/event-stream`) | **游客/登录** | 流式对话主入口（游客按 IP 限 5 轮/日且不入库；支持 `temporary=true` 无痕模式、`reasoningEffort`、`enableWebSearch`、`enableImageGen`、`skillCodes[]`） |
+| `POST /api/chat/stream` (`text/event-stream`) | **游客/登录** | 流式对话主入口（游客按 IP 限 5 轮/日且不入库；支持 `temporary=true` 无痕模式、`reasoningEffort`、`enableWebSearch`、`enableImageGen`（附可选 `imageProviderId`/`imageModelId`/`imageFreeProviderCode`）、`enableBrowserUse`、`browserMaxSteps`(默认 12)、`skillCodes[]`；额外推送 `browser_frame` 实时无头浏览器截屏与操作轨迹帧） |
 | `POST /api/chat/stop/{requestId}` | **游客/登录** | 立即中止正在执行的 SSE 流与下游 Python Agent 请求 |
 
 ### 2.4 地图探索与行程规划 Agent（`/api/map`）
@@ -110,10 +113,18 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 ### 2.6 插件与 Skill 中心（`/api/extensions`）
 | Method & Path | 权限 | 说明 |
 | :--- | :---: | :--- |
-| `GET /api/extensions` | **公开/登录** | 浏览内置工具插件（5 项）、自定义 MCP 端点与 `SKILL.md` 技能列表（游客返回只读内置目录零落库；登录态自动确保初始化 7 项内置配置并返回个人启用状态与自定义项） |
+| `GET /api/extensions` | **公开/登录** | 浏览内置工具插件（8 项，含 `browser_use`/`memory_recall`/`memory_auto_save`）、自定义 MCP 端点与 `SKILL.md` 技能列表（游客返回只读 11 项内置目录零落库；登录态自动确保初始化内置配置并返回个人启用状态与自定义项） |
 | `PATCH /api/extensions/{id}/toggle` | 登录 | 热启停某个插件、MCP 或 Skill（停用 `web_search` / `image_gen` / `vision_read` 即时生效） |
 | `POST /api/extensions` ｜ `PUT /api/extensions/{id}` ｜ `DELETE /api/extensions/{id}` | 登录 | 接入自定义 MCP 端点或新建/编辑/删除自定义 `SKILL.md`（内置项禁止删除，严格 `user_id` 隔离） |
 | `POST /api/extensions/mcp/probe` | 登录 | 经 Python 引擎向指定 MCP Streamable HTTP / JSON-RPC 2.0 端点发送 `initialize` + `tools/list` 探测连通性与可用工具列表 |
+| `POST /api/extensions/import/skill` (`multipart/form-data`) | 登录 | 上传本地 `.md` / `.markdown` / `.txt` 或 `.zip` 技能包（自动解析 YAML frontmatter 并合并压缩包内 `references/*.md`，支持 `overwrite` 覆盖） |
+| `POST /api/extensions/import/mcp` | 登录 | 粘贴或上传标准 `mcpServers` / `servers` / 数组格式 JSON 批量导入远程 HTTP/SSE MCP（自动识别并安全跳过本地 `stdio` 命令条目） |
+| `GET /api/extensions/{id}/export?format=md\|zip` ｜ `GET /api/extensions/export/mcp` | 登录 | 将指定技能导出为带 YAML 元数据的 `.md` 或标准 `.zip` 技能包（还原 `references/*`）；导出全部已配置 MCP 为标准 `mcpServers` JSON |
+
+### 2.7 桌面宠物直聊（`/api/pet`）
+| Method & Path | 权限 | 说明 |
+| :--- | :---: | :--- |
+| `POST /api/pet/chat` | **游客/登录** | 右下角「Yuu 酱」头顶气泡轻量化对话入口（零写库，聊天记录仅存浏览器 `localStorage` 最近 20 条；游客按 IP 限 30 次/日，优先走高速免费 `glm-4-flash-250414` 并回退用户已激活模型；登录态自动注入昵称与偏好；返回 `{reply, mood, modelId}` 以驱动宠物实时情绪动作编排） |
 
 ---
 
@@ -122,13 +133,16 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 | Method & Path | 模式 | 核心入参 → 核心出参 |
 | :--- | :---: | :--- |
 | `POST /internal/v1/models/discover` | JSON | 入参：`base_url`, `api_key` → 出参：`models: [{id, caps, supports_reasoning, supports_vision, supports_image}]` |
-| `POST /internal/v1/chat/stream` | **SSE** | 入参：`request_id`, `provider_cfg`, `model_id`, `reasoning_effort`, `messages[]`, `preference_text`, `enabled_plugins[]`, `active_skills[]`, `enable_web_search`, `enable_image_gen`, `attachments[]` → 出参：`status / cot / token / sources / image / done` 事件流 |
+| `POST /internal/v1/chat/stream` | **SSE** | 入参：`request_id`, `provider_cfg`, `model_id`, `reasoning_effort`, `messages[]`, `preference_text`, `context_summary`, `long_term_memories[]`, `history_recalls[]`, `enabled_plugins[]`, `active_skills[]`, `enable_web_search`, `enable_image_gen`, `enable_browser_use`, `browser_max_steps`, `attachments[]` → 出参：`status / cot / token / sources / image / browser_frame / done` 事件流 |
 | `POST /internal/v1/chat/stop/{request_id}` | JSON | 立即触发指定 `request_id` 的异步中止信号，终止下游 LLM 流式连接 |
 | `POST /internal/v1/map/explore/stream` | **SSE** | 入参：`provider_cfg`, `model_id`, `place`(Java 已查好的高德数据), `weather`, `nearby_pois[]`, `preference_text` → 出参：`status / sources / token / place_card / done` 事件流（含推荐理由/必点/避坑/贴士/顺路推荐/来源） |
 | `POST /internal/v1/map/ask/stream` | **SSE** | 入参：`provider_cfg`, `model_id`, `place`, `weather`, `nearby_pois[]`, `ai_summary`, `question`, `history[]`, `preference_text` → 出参：`status / token / done` 流式地点追问回答 |
 | `POST /internal/v1/map/plan-route` | JSON | 入参：`provider_cfg`, `model_id`, `city_code`, `travel_date`, `weekday_label`, `start_time`, `max_budget_rmb`, `places[]`(含营业时间与当日闭馆预判), `route_matrix[]`(高德真实两两通勤矩阵), `preference_text`, `feedback_violations[]` → 出参：`title`, `ordered_poi_ids`, `excluded_poi_ids`, `schedule[]`, `rationale`, `used_fallback`（供 Java 硬约束校验与最多 2 轮反思重排） |
 | `POST /internal/v1/images/generate` | JSON | 入参：`provider_cfg`, `model_id`, `prompt`, `aspect_ratio` → 出参：`image_base64` 或临时下载 URL、耗时与修订提示词 |
 | `POST /internal/v1/extensions/mcp/probe` | JSON | 入参：`endpoint_url`, `headers` → 出参：`reachable`, `server_name`, `tools[]`, `error`（强制 `X-Internal-Token` 403 校验） |
+| `POST /internal/v1/memory/extract` | JSON | 入参：`provider_cfg`, `model_id`, `user_message`, `assistant_message`, `existing_memories[]` → 出参：`operations: [{action, category, content, target_id}]`（宁缺毋滥，后台异步提炼长期事实记忆，强制 `X-Internal-Token` 403） |
+| `POST /internal/v1/memory/compress-context` | JSON | 入参：`provider_cfg`, `model_id`, `existing_summary`, `focus_instruction`(可选), `messages[]` → 出参：`summary`, `used_fallback`（将早期对话增量滚动压缩为 ≤ 600 字结构化摘要，保留目标/决策/代码与未完事项，强制 `X-Internal-Token` 403） |
+| `POST /internal/v1/pet/chat` | JSON | 入参：`provider_cfg`, `model_id`, `message`, `history[]`(最多 12 条), `user_nickname`, `preference_text`, `current_time_label` → 出参：`reply`, `mood`(`idle\|happy\|shy\|thinking\|eureka\|curtsy\|yawn\|error`)，强制 `X-Internal-Token` 403 校验 |
 
 ---
 

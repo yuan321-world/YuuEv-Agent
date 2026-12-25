@@ -43,6 +43,8 @@ export interface SseDeltaPayload {
 export interface SseSourceItem {
   label: string
   url: string
+  sessionId?: number
+  kind?: 'web' | 'memory'
 }
 
 export interface SseImagePayload {
@@ -53,10 +55,32 @@ export interface SseImagePayload {
   prompt?: string
 }
 
+export interface SseBrowserHighlight {
+  xPct: number
+  yPct: number
+  label?: string
+}
+
+export interface SseBrowserFramePayload {
+  requestId?: string
+  step: number
+  maxSteps: number
+  url: string
+  title: string
+  action: string
+  actionText: string
+  thought?: string
+  highlight?: SseBrowserHighlight | null
+  screenshot: string
+  status: 'running' | 'done' | 'blocked' | 'stopped' | 'error' | string
+}
+
 export interface SseDonePayload {
   messageId?: number
   sessionId?: number
   sessionTitle?: string
+  contextSummary?: string | null
+  summaryUntilMsgId?: number
   stopped?: boolean
   guestRemaining?: number
   usage?: {

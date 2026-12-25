@@ -6,6 +6,11 @@ from typing import Any
 import httpx
 
 from app.schemas.chat import AttachmentInput, ChatStreamRequest, SkillInput
+from app.services.browser_agent import (
+    BrowserSessionOutcome,
+    _format_browser_prompt_context,
+    stream_browser_use_session,
+)
 from app.services.extension_runtime import (
     fetch_mcp_openai_tools,
     format_skills_prompt,
@@ -124,6 +129,7 @@ def _build_messages(
     request: ChatStreamRequest,
     active_skills: list[SkillInput] | None = None,
     web_snippets: list[WebSnippet] | None = None,
+    browser_context: str | None = None,
 ) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     sys_parts = [
@@ -131,6 +137,36 @@ def _build_messages(
     ]
     if request.preference_text and request.preference_text.strip():
         sys_parts.append(f"用户长期偏好参考：{request.preference_text.strip()}")
+
+    if request.long_term_memories:
+        mem_lines = [
+            f"- [{m.category}] {m.content.strip()}"
+            for m in request.long_term_memories[:40]
+            if m.content.strip()
+        ]
+        if mem_lines:
+            sys_parts.append(
+                "以下是用户跨会话长期记忆库中的已知事实（请自然融入回答，无需生硬逐条复述；若与本轮新表述冲突则以本轮为准）：\n"
+                + "\n".join(mem_lines)[:2200]
+            )
+
+    if request.history_recalls:
+        recall_blocks = []
+        for idx, rec in enumerate(request.history_recalls[:6], start=1):
+            title = rec.session_title or f"会话 #{rec.session_id}"
+            date_tag = f"（{rec.date_label}）" if rec.date_label else ""
+            recall_blocks.append(f"[历史记忆 {idx}] 会话「{title}」{date_tag}\n{rec.snippet.strip()}")
+        if recall_blocks:
+            sys_parts.append(
+                "以下为从用户本地历史对话数据库中检索到的相关过往记录（仅在回答当前问题需要延续历史背景时自然参考，禁止编造未记录的细节）：\n\n"
+                + "\n\n".join(recall_blocks)[:2400]
+            )
+
+    if request.context_summary and request.context_summary.strip():
+        sys_parts.append(
+            "以下是本会话较早轮次的自动压缩摘要（请与下方近期消息无缝衔接，保持决策、代码与上下文连续性）：\n"
+            + request.context_summary.strip()[:1600]
+        )
 
     if active_skills:
         skill_block = format_skills_prompt(active_skills)
@@ -141,6 +177,9 @@ def _build_messages(
         web_block = format_web_sources_prompt(web_snippets)
         if web_block:
             sys_parts.append(web_block)
+
+    if browser_context and browser_context.strip():
+        sys_parts.append(browser_context.strip())
 
     has_system = any(m.role == "system" for m in request.messages)
     if not has_system:
@@ -244,7 +283,36 @@ async def stream_chat_completion(
                 },
             )
 
-        if route.use_web_search and latest_user_text.strip():
+        browser_context = ""
+        if (
+            request.enable_browser_use
+            and "browser_use" in (request.enabled_plugins or ["browser_use"])
+            and latest_user_text.strip()
+        ):
+            browser_outcome = BrowserSessionOutcome()
+            async for ev_type, ev_payload in stream_browser_use_session(
+                http_client=http_client,
+                direct_http_client=direct_http_client,
+                request=request,
+                user_goal=latest_user_text.strip(),
+                cancel_event=cancel_event,
+                active_skills=route.active_skills,
+                outcome=browser_outcome,
+            ):
+                yield format_sse(ev_type, ev_payload)
+            if browser_outcome.stopped or cancel_event.is_set():
+                stopped = True
+                yield format_sse(
+                    "done",
+                    {
+                        "usage": {"promptTokens": 0, "completionTokens": 0},
+                        "stopped": True,
+                    },
+                )
+                return
+            browser_context = _format_browser_prompt_context(browser_outcome)
+
+        if route.use_web_search and not request.enable_browser_use and latest_user_text.strip():
             yield format_sse(
                 "status",
                 {
@@ -282,6 +350,7 @@ async def stream_chat_completion(
             request,
             active_skills=route.active_skills,
             web_snippets=web_snippets,
+            browser_context=browser_context,
         )
         headers = {
             "Authorization": f"Bearer {request.provider_cfg.api_key.strip()}",
