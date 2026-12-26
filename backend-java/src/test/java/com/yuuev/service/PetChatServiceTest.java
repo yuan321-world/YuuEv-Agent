@@ -83,6 +83,7 @@ class PetChatServiceTest {
         PetChatRequest req = new PetChatRequest();
         req.setMessage("夸夸我今天写了好多代码");
         req.setHistory(List.of(h1, invalidRole));
+        req.setPersona("roast");
 
         PetChatVO vo = petChatService.chat(9L, "127.0.0.1", req);
 
@@ -95,6 +96,7 @@ class PetChatServiceTest {
         Map<String, Object> sent = captor.getValue();
         assertThat(sent.get("user_nickname")).isEqualTo("阿岸");
         assertThat(sent.get("preference_text")).isEqualTo("喜欢简洁直接的中文回复");
+        assertThat(sent.get("persona")).isEqualTo("roast");
         assertThat((List<?>) sent.get("history")).hasSize(1);
         verifyNoInteractions(apiProviderService);
     }
@@ -133,9 +135,13 @@ class PetChatServiceTest {
 
         PetChatRequest req = new PetChatRequest();
         req.setMessage("hi");
+        req.setPersona("unknown_mode");
         PetChatVO vo = serviceWithoutFree.chat(3L, "127.0.0.1", req);
 
         assertThat(vo.getModelId()).isEqualTo("deepseek-chat");
         assertThat(vo.getMood()).isEqualTo("idle");
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(pythonEngineClient).petChat(captor.capture());
+        assertThat(captor.getValue().get("persona")).isEqualTo("maid");
     }
 }

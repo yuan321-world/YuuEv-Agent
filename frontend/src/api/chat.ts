@@ -109,10 +109,32 @@ export function compressChatSession(
   })
 }
 
+export interface AudioTranscribeVO {
+  text: string
+  language: string
+  durationMs: number
+  elapsedMs: number
+  engine: string
+}
+
 export function uploadChatAttachment(file: File): Promise<ChatAttachmentVO> {
   const formData = new FormData()
   formData.append('file', file)
   return apiRequest<ChatAttachmentVO>('/api/chat/upload', {
+    method: 'POST',
+    body: formData,
+  })
+}
+
+export function transcribeChatAudio(
+  audioBlob: Blob,
+  filename = 'voice.webm',
+  language = 'auto'
+): Promise<AudioTranscribeVO> {
+  const formData = new FormData()
+  formData.append('file', audioBlob, filename)
+  formData.append('language', language)
+  return apiRequest<AudioTranscribeVO>('/api/chat/transcribe', {
     method: 'POST',
     body: formData,
   })

@@ -26,6 +26,8 @@ interface OrbParticle {
   phase: number
   size: number
   alpha: number
+  accent: boolean
+  sparkle: boolean
   x: number
   y: number
 }
@@ -36,10 +38,10 @@ interface ClickWave {
   alpha: number
 }
 
-const LOGICAL_SIZE = 224
+const LOGICAL_SIZE = 248
 const CENTER = LOGICAL_SIZE / 2
-const CORE_RADIUS = 56
-const PARTICLE_COUNT = 54
+const CORE_RADIUS = 58
+const PARTICLE_COUNT = 58
 
 let rafId: number | null = null
 let lastFrameTime = 0
@@ -59,31 +61,33 @@ const initParticles = (): void => {
   particles.length = 0
   for (let i = 0; i < PARTICLE_COUNT; i++) {
     const ratio = (i + 0.5) / PARTICLE_COUNT
-    // Keep a calm inner breathing clearance around the central "Y"
-    const baseRadius = 19 + Math.sqrt(ratio) * (CORE_RADIUS - 21)
-    const angle = (i * 2.399963229728653) % (Math.PI * 2) // golden-angle distribution
+    // Calm inner clearance around the central "Y" emblem
+    const baseRadius = 20 + Math.sqrt(ratio) * (CORE_RADIUS - 22)
+    const angle = (i * 2.399963229728653) % (Math.PI * 2)
     const dir = i % 3 === 0 ? -1 : 1
     particles.push({
       angle,
       baseRadius,
       radiusDrift: 1.8 + (i % 5) * 0.9,
-      angularSpeed: dir * (0.14 + (i % 7) * 0.045),
-      driftSpeed: 0.7 + (i % 4) * 0.32,
+      angularSpeed: dir * (0.14 + (i % 7) * 0.042),
+      driftSpeed: 0.72 + (i % 4) * 0.3,
       phase: i * 1.17,
       size: 0.85 + (i % 4) * 0.38,
-      alpha: 0.22 + ((i * 19) % 10) * 0.055,
+      alpha: 0.24 + ((i * 19) % 10) * 0.056,
+      accent: i % 3 === 0,
+      sparkle: i % 9 === 2,
       x: CENTER + Math.cos(angle) * baseRadius,
       y: CENTER + Math.sin(angle) * baseRadius,
     })
   }
 }
 
-const spawnClickWave = (initialAlpha = 0.32): void => {
+const spawnClickWave = (initialAlpha = 0.38): void => {
   if (clickWaves.length > 5) {
     clickWaves.shift()
   }
   clickWaves.push({
-    radius: CORE_RADIUS - 4,
+    radius: CORE_RADIUS - 3,
     maxRadius: LOGICAL_SIZE / 2 - 6,
     alpha: initialAlpha,
   })
@@ -105,17 +109,17 @@ const handlePointerLeave = (): void => {
 }
 
 const handleOrbClick = (): void => {
-  pulseEnergy = Math.min(1.4, pulseEnergy + 0.9)
-  spawnClickWave(0.4)
+  pulseEnergy = Math.min(1.4, pulseEnergy + 0.95)
+  spawnClickWave(0.46)
 }
 
 watch(
   () => props.typingPulse,
   (next, prev) => {
     if (next !== prev) {
-      pulseEnergy = Math.min(1.2, pulseEnergy + 0.42)
+      pulseEnergy = Math.min(1.25, pulseEnergy + 0.44)
       if (next % 4 === 1) {
-        spawnClickWave(0.22)
+        spawnClickWave(0.26)
       }
     }
   }
@@ -127,24 +131,26 @@ const drawOrganicRing = (
   ampScale: number,
   t: number,
   phaseOffset: number,
-  strokeStyle: string,
+  strokeStyle: string | CanvasGradient,
   lineWidth: number,
   ptrAngle: number,
-  ptrStrength: number
+  ptrStrength: number,
+  glowColor?: string,
+  glowBlur = 0
 ): void => {
   const steps = 128
+  ctx.save()
   ctx.beginPath()
   for (let i = 0; i <= steps; i++) {
     const theta = (i / steps) * Math.PI * 2
-    const wave1 = Math.sin(theta * 3 + t * 1.35 + phaseOffset) * 2.1
+    const wave1 = Math.sin(theta * 3 + t * 1.35 + phaseOffset) * 2.15
     const wave2 = Math.cos(theta * 5 - t * 0.95 + phaseOffset * 1.4) * 1.15
     const wave3 = Math.sin(theta * 2 - t * 0.65) * 0.95
 
-    // Subtle pointer attraction bulge along angular proximity
     let angleDelta = theta - ptrAngle
     while (angleDelta > Math.PI) angleDelta -= Math.PI * 2
     while (angleDelta < -Math.PI) angleDelta += Math.PI * 2
-    const ptrBulge = Math.exp(-(angleDelta * angleDelta) * 3.2) * 3.8 * ptrStrength
+    const ptrBulge = Math.exp(-(angleDelta * angleDelta) * 3.2) * 4.0 * ptrStrength
 
     const r = baseR + (wave1 + wave2 + wave3) * ampScale + ptrBulge
     const x = CENTER + Math.cos(theta) * r
@@ -156,9 +162,57 @@ const drawOrganicRing = (
     }
   }
   ctx.closePath()
+  if (glowColor && glowBlur > 0) {
+    ctx.shadowColor = glowColor
+    ctx.shadowBlur = glowBlur
+  }
   ctx.strokeStyle = strokeStyle
   ctx.lineWidth = lineWidth
   ctx.stroke()
+  ctx.restore()
+}
+
+const drawSatelliteOrbit = (
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  tiltRad: number,
+  orbitAngle: number,
+  trackStroke: string,
+  dotColor: string,
+  glowColor: string,
+  dotRadius: number
+): void => {
+  ctx.save()
+  ctx.translate(CENTER, CENTER)
+  ctx.rotate(tiltRad)
+
+  // Hairline tilted astral ellipse
+  ctx.beginPath()
+  ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2)
+  ctx.strokeStyle = trackStroke
+  ctx.lineWidth = 0.7
+  ctx.stroke()
+
+  // Orbiting starlight mote + subtle trailing arc
+  const sx = Math.cos(orbitAngle) * rx
+  const sy = Math.sin(orbitAngle) * ry
+
+  // Short luminous wake behind satellite
+  ctx.beginPath()
+  ctx.ellipse(0, 0, rx, ry, 0, orbitAngle - 0.34, orbitAngle)
+  ctx.strokeStyle = dotColor
+  ctx.lineWidth = 1.25
+  ctx.stroke()
+
+  ctx.shadowColor = glowColor
+  ctx.shadowBlur = 8
+  ctx.beginPath()
+  ctx.arc(sx, sy, dotRadius, 0, Math.PI * 2)
+  ctx.fillStyle = dotColor
+  ctx.fill()
+
+  ctx.restore()
 }
 
 const renderFrame = (now: number): void => {
@@ -167,6 +221,15 @@ const renderFrame = (now: number): void => {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
 
+  // Self-healing DPR & transform sync every frame (prevents drift on zoom, HMR, or GPU context reset)
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
+  const targetPx = Math.round(LOGICAL_SIZE * dpr)
+  if (canvas.width !== targetPx || canvas.height !== targetPx) {
+    canvas.width = targetPx
+    canvas.height = targetPx
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
   const dt = lastFrameTime > 0 ? Math.min(0.05, (now - lastFrameTime) / 1000) : 0.016
   lastFrameTime = now
 
@@ -174,7 +237,7 @@ const renderFrame = (now: number): void => {
   const targetHover = pointerInside ? 1 : 0
   energy += (targetEnergy - energy) * Math.min(1, dt * 4.5)
   hoverEnergy += (targetHover - hoverEnergy) * Math.min(1, dt * 6.0)
-  pulseEnergy = Math.max(0, pulseEnergy - dt * 1.65)
+  pulseEnergy = Math.max(0, pulseEnergy - dt * 1.6)
 
   const speedMultiplier = reducedMotion
     ? 0.15
@@ -182,35 +245,52 @@ const renderFrame = (now: number): void => {
   simTime += dt * speedMultiplier
 
   const isDark = themeStore.resolvedTheme === 'dark'
-  // Monochrome silver-white (dark mode) vs soft charcoal ink (light mode)
-  const rgb = isDark ? '244, 244, 245' : '24, 24, 27'
-  const softRgb = isDark ? '212, 212, 216' : '82, 82, 91'
+  // Restrained Cool Silver-White + Starlight Ice-Blue (matching Yuu-Sparklence)
+  const primaryRgb = isDark ? '241, 245, 249' : '30, 41, 59'
+  const iceRgb = isDark ? '186, 230, 253' : '56, 130, 190'
+  const deepAccentRgb = isDark ? '125, 211, 252' : '71, 85, 105'
 
   ctx.clearRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE)
 
-  // 1. Subtle ambient inner mist glow
-  const glowRadius = CORE_RADIUS + 26 + energy * 6 + pulseEnergy * 4
-  const glowGrad = ctx.createRadialGradient(CENTER, CENTER, 6, CENTER, CENTER, glowRadius)
-  const coreGlowAlpha = (isDark ? 0.09 : 0.055) + energy * 0.04 + pulseEnergy * 0.03
-  glowGrad.addColorStop(0, `rgba(${rgb}, ${coreGlowAlpha.toFixed(3)})`)
-  glowGrad.addColorStop(0.58, `rgba(${softRgb}, ${(coreGlowAlpha * 0.42).toFixed(3)})`)
-  glowGrad.addColorStop(1, `rgba(${rgb}, 0)`)
-  ctx.fillStyle = glowGrad
+  // 1. Volumetric Starlight Nebula Halo & Drifting Inner Cloud
+  const outerGlowR = CORE_RADIUS + 46 + energy * 8 + pulseEnergy * 6
+  const outerGrad = ctx.createRadialGradient(CENTER, CENTER, 4, CENTER, CENTER, outerGlowR)
+  const baseGlow = (isDark ? 0.14 : 0.095) + energy * 0.055 + hoverEnergy * 0.035 + pulseEnergy * 0.045
+  outerGrad.addColorStop(0, `rgba(${iceRgb}, ${baseGlow.toFixed(3)})`)
+  outerGrad.addColorStop(0.45, `rgba(${primaryRgb}, ${(baseGlow * 0.42).toFixed(3)})`)
+  outerGrad.addColorStop(0.75, `rgba(${deepAccentRgb}, ${(baseGlow * 0.16).toFixed(3)})`)
+  outerGrad.addColorStop(1, `rgba(${iceRgb}, 0)`)
+  ctx.fillStyle = outerGrad
   ctx.beginPath()
-  ctx.arc(CENTER, CENTER, glowRadius, 0, Math.PI * 2)
+  ctx.arc(CENTER, CENTER, outerGlowR, 0, Math.PI * 2)
   ctx.fill()
 
-  // 2. Concentric breathing outward ripples (3 staggered rings)
+  // Subtle off-center drifting ice-silver volumetric highlight inside the orb
+  const driftX = CENTER + Math.cos(simTime * 0.42) * 14
+  const driftY = CENTER + Math.sin(simTime * 0.36) * 12
+  const driftGrad = ctx.createRadialGradient(driftX, driftY, 2, driftX, driftY, CORE_RADIUS * 0.92)
+  const driftAlpha = (isDark ? 0.13 : 0.08) + energy * 0.05 + pulseEnergy * 0.04
+  driftGrad.addColorStop(0, `rgba(${iceRgb}, ${driftAlpha.toFixed(3)})`)
+  driftGrad.addColorStop(0.65, `rgba(${deepAccentRgb}, ${(driftAlpha * 0.25).toFixed(3)})`)
+  driftGrad.addColorStop(1, `rgba(${iceRgb}, 0)`)
+  ctx.fillStyle = driftGrad
+  ctx.beginPath()
+  ctx.arc(CENTER, CENTER, CORE_RADIUS, 0, Math.PI * 2)
+  ctx.fill()
+
+  // 2. Concentric Breathing Outward Ripples (3 staggered starlight rings)
   const rippleCount = 3
   for (let i = 0; i < rippleCount; i++) {
-    const progress = (simTime * 0.22 + i / rippleCount) % 1
-    const rippleRadius = CORE_RADIUS - 2 + progress * (LOGICAL_SIZE / 2 - CORE_RADIUS - 4)
+    const progress = (simTime * 0.21 + i / rippleCount) % 1
+    const rippleRadius = CORE_RADIUS - 1 + progress * (LOGICAL_SIZE / 2 - CORE_RADIUS - 5)
     const fade = Math.sin(progress * Math.PI)
-    const alpha = fade * ((isDark ? 0.17 : 0.13) + energy * 0.08 + hoverEnergy * 0.05)
+    const alpha = fade * ((isDark ? 0.21 : 0.14) + energy * 0.09 + hoverEnergy * 0.06)
     ctx.beginPath()
     ctx.arc(CENTER, CENTER, rippleRadius, 0, Math.PI * 2)
-    ctx.strokeStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`
-    ctx.lineWidth = 0.9
+    ctx.strokeStyle = i % 2 === 0
+      ? `rgba(${iceRgb}, ${alpha.toFixed(3)})`
+      : `rgba(${primaryRgb}, ${(alpha * 0.82).toFixed(3)})`
+    ctx.lineWidth = 0.85
     ctx.stroke()
   }
 
@@ -218,18 +298,43 @@ const renderFrame = (now: number): void => {
   for (let i = clickWaves.length - 1; i >= 0; i--) {
     const wave = clickWaves[i]
     if (!wave) continue
-    wave.radius += dt * 78
-    wave.alpha -= dt * 0.48
+    wave.radius += dt * 84
+    wave.alpha -= dt * 0.5
     if (wave.alpha <= 0.005 || wave.radius >= wave.maxRadius) {
       clickWaves.splice(i, 1)
       continue
     }
     ctx.beginPath()
     ctx.arc(CENTER, CENTER, wave.radius, 0, Math.PI * 2)
-    ctx.strokeStyle = `rgba(${rgb}, ${wave.alpha.toFixed(3)})`
-    ctx.lineWidth = 1.1
+    ctx.strokeStyle = `rgba(${iceRgb}, ${wave.alpha.toFixed(3)})`
+    ctx.lineWidth = 1.15
     ctx.stroke()
   }
+
+  // 3. Delicate Tilted Astral Satellite Orbits (Back-to-front subtle depth)
+  const orbitAlpha = (isDark ? 0.14 : 0.11) + energy * 0.07 + hoverEnergy * 0.05
+  drawSatelliteOrbit(
+    ctx,
+    CORE_RADIUS + 23,
+    CORE_RADIUS * 0.52,
+    -0.44,
+    simTime * 0.52,
+    `rgba(${iceRgb}, ${orbitAlpha.toFixed(3)})`,
+    `rgba(${isDark ? '224, 242, 254' : '56, 130, 190'}, ${(0.72 + energy * 0.24).toFixed(3)})`,
+    `rgba(${iceRgb}, 0.85)`,
+    2.1
+  )
+  drawSatelliteOrbit(
+    ctx,
+    CORE_RADIUS + 18,
+    CORE_RADIUS * 0.44,
+    0.56,
+    -simTime * 0.41 + 2.2,
+    `rgba(${primaryRgb}, ${(orbitAlpha * 0.78).toFixed(3)})`,
+    `rgba(${primaryRgb}, ${(0.64 + energy * 0.24).toFixed(3)})`,
+    `rgba(${primaryRgb}, 0.7)`,
+    1.65
+  )
 
   // Pointer polar projection for organic ring & particle micro-interaction
   const dxPtr = pointerX - CENTER
@@ -238,55 +343,70 @@ const renderFrame = (now: number): void => {
   const ptrDist = Math.hypot(dxPtr, dyPtr)
   const ptrStrength = hoverEnergy * Math.max(0.25, 1 - ptrDist / (LOGICAL_SIZE * 0.65))
 
-  // 3. Dual organic fluid boundary waves
-  const ampScale = 0.72 + energy * 0.42 + hoverEnergy * 0.28 + pulseEnergy * 0.55
-  const breatheOffset = Math.sin(simTime * 1.4) * 1.6
+  // 4. Dual Organic Fluid Boundary Waves with Rotating Silver-Ice Gradient
+  const ampScale = 0.74 + energy * 0.44 + hoverEnergy * 0.3 + pulseEnergy * 0.56
+  const breatheOffset = Math.sin(simTime * 1.4) * 1.65
+
+  const gAngle = simTime * 0.5
+  const gx1 = CENTER + Math.cos(gAngle) * (CORE_RADIUS + 8)
+  const gy1 = CENTER + Math.sin(gAngle) * (CORE_RADIUS + 8)
+  const gx2 = CENTER - Math.cos(gAngle) * (CORE_RADIUS + 8)
+  const gy2 = CENTER - Math.sin(gAngle) * (CORE_RADIUS + 8)
+
+  const ringGrad1 = ctx.createLinearGradient(gx1, gy1, gx2, gy2)
+  const ring1Alpha = (isDark ? 0.52 : 0.36) + energy * 0.18 + pulseEnergy * 0.14
+  ringGrad1.addColorStop(0, `rgba(${primaryRgb}, ${Math.min(0.95, ring1Alpha).toFixed(3)})`)
+  ringGrad1.addColorStop(0.5, `rgba(${iceRgb}, ${Math.min(0.95, ring1Alpha * 0.92).toFixed(3)})`)
+  ringGrad1.addColorStop(1, `rgba(${primaryRgb}, ${(ring1Alpha * 0.42).toFixed(3)})`)
+
   drawOrganicRing(
     ctx,
     CORE_RADIUS + breatheOffset,
     ampScale,
     simTime,
     0,
-    `rgba(${rgb}, ${(isDark ? 0.36 : 0.28) + energy * 0.14 + pulseEnergy * 0.1})`,
-    1.25,
+    ringGrad1,
+    1.35,
     ptrAngle,
-    ptrStrength
+    ptrStrength,
+    `rgba(${iceRgb}, ${isDark ? 0.42 : 0.22})`,
+    isDark ? 8 + energy * 5 + pulseEnergy * 6 : 4
   )
+
   drawOrganicRing(
     ctx,
-    CORE_RADIUS + 5.5 - breatheOffset * 0.7,
-    ampScale * 1.15,
+    CORE_RADIUS + 5.8 - breatheOffset * 0.7,
+    ampScale * 1.16,
     simTime * 0.85,
     2.1,
-    `rgba(${softRgb}, ${(isDark ? 0.2 : 0.15) + energy * 0.09})`,
-    0.9,
+    `rgba(${iceRgb}, ${((isDark ? 0.26 : 0.19) + energy * 0.12).toFixed(3)})`,
+    0.95,
     ptrAngle,
     ptrStrength * 0.75
   )
 
-  // 4. Inner circular particle constellation clipped softly inside the orb
+  // 5. Inner Circular Starlight Constellation Clipped Softly Inside the Orb
   ctx.save()
   ctx.beginPath()
-  ctx.arc(CENTER, CENTER, CORE_RADIUS + 4, 0, Math.PI * 2)
+  ctx.arc(CENTER, CENTER, CORE_RADIUS + 3, 0, Math.PI * 2)
   ctx.clip()
 
-  const particleRate = reducedMotion ? 0.1 : 1 + energy * 0.75 + hoverEnergy * 0.4 + pulseEnergy * 0.9
+  const particleRate = reducedMotion ? 0.1 : 1 + energy * 0.75 + hoverEnergy * 0.42 + pulseEnergy * 0.9
   for (let i = 0; i < particles.length; i++) {
     const p = particles[i]
     if (!p) continue
     p.angle += p.angularSpeed * dt * particleRate
     const radialWave = Math.sin(simTime * p.driftSpeed + p.phase) * p.radiusDrift
-    const curRadius = Math.min(CORE_RADIUS - 3, Math.max(15, p.baseRadius + radialWave + pulseEnergy * 2.4))
+    const curRadius = Math.min(CORE_RADIUS - 3, Math.max(16, p.baseRadius + radialWave + pulseEnergy * 2.4))
     let tx = CENTER + Math.cos(p.angle) * curRadius
     let ty = CENTER + Math.sin(p.angle) * curRadius
 
-    // Gentle magnetic pull / swirl toward cursor when hovering the orb
     if (hoverEnergy > 0.01) {
       const mx = pointerX - tx
       const my = pointerY - ty
       const dist = Math.hypot(mx, my)
-      if (dist > 4 && dist < 68) {
-        const pull = (1 - dist / 68) * 9.5 * hoverEnergy
+      if (dist > 4 && dist < 72) {
+        const pull = (1 - dist / 72) * 10.5 * hoverEnergy
         tx += (mx / dist) * pull
         ty += (my / dist) * pull
       }
@@ -296,9 +416,9 @@ const renderFrame = (now: number): void => {
     p.y += (ty - p.y) * Math.min(1, dt * 10)
   }
 
-  // Whisper-thin constellation filaments between close particles
-  const maxLinkDist = 23
-  ctx.lineWidth = 0.6
+  // Constellation Filaments (Silver-Ice Gradient)
+  const maxLinkDist = 25
+  ctx.lineWidth = 0.65
   for (let i = 0; i < particles.length; i++) {
     const a = particles[i]
     if (!a) continue
@@ -310,25 +430,35 @@ const renderFrame = (now: number): void => {
       const distSq = dx * dx + dy * dy
       if (distSq < maxLinkDist * maxLinkDist) {
         const ratio = 1 - Math.sqrt(distSq) / maxLinkDist
-        const linkAlpha = ratio * ((isDark ? 0.14 : 0.11) + energy * 0.06 + hoverEnergy * 0.05)
+        const linkAlpha = ratio * ((isDark ? 0.18 : 0.13) + energy * 0.07 + hoverEnergy * 0.06)
+        const lineRgb = a.accent || b.accent ? iceRgb : primaryRgb
         ctx.beginPath()
         ctx.moveTo(a.x, a.y)
         ctx.lineTo(b.x, b.y)
-        ctx.strokeStyle = `rgba(${rgb}, ${linkAlpha.toFixed(3)})`
+        ctx.strokeStyle = `rgba(${lineRgb}, ${linkAlpha.toFixed(3)})`
         ctx.stroke()
       }
     }
   }
 
-  // Draw crisp luminous particles
+  // Crisp Luminous Star Particles (With Soft Glow on Accent Stars)
   for (let i = 0; i < particles.length; i++) {
     const p = particles[i]
     if (!p) continue
-    const twinkle = 0.72 + 0.28 * Math.sin(simTime * 2.2 + p.phase)
-    const alpha = Math.min(0.95, p.alpha * twinkle * (1 + energy * 0.28 + pulseEnergy * 0.25))
+    const twinkle = 0.7 + 0.3 * Math.sin(simTime * 2.3 + p.phase)
+    const alpha = Math.min(0.98, p.alpha * twinkle * (1 + energy * 0.3 + pulseEnergy * 0.28))
+    const pRgb = p.accent ? iceRgb : primaryRgb
+
+    if (p.sparkle) {
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, p.size * 2.4, 0, Math.PI * 2)
+      ctx.fillStyle = `rgba(${iceRgb}, ${(alpha * 0.22).toFixed(3)})`
+      ctx.fill()
+    }
+
     ctx.beginPath()
     ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2)
-    ctx.fillStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`
+    ctx.fillStyle = `rgba(${pRgb}, ${alpha.toFixed(3)})`
     ctx.fill()
   }
 
@@ -353,11 +483,13 @@ onMounted(() => {
   reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
   initParticles()
   setupCanvas()
+  window.addEventListener('resize', setupCanvas)
   lastFrameTime = 0
   rafId = window.requestAnimationFrame(renderFrame)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', setupCanvas)
   if (rafId !== null) {
     window.cancelAnimationFrame(rafId)
     rafId = null
@@ -367,34 +499,48 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="group relative flex h-[224px] w-[224px] cursor-pointer select-none items-center justify-center"
+    class="group relative flex shrink-0 cursor-pointer select-none items-center justify-center"
+    :style="{ width: `${LOGICAL_SIZE}px`, height: `${LOGICAL_SIZE}px` }"
     @mousemove="handlePointerMove"
     @mouseleave="handlePointerLeave"
     @click="handleOrbClick"
   >
     <canvas
       ref="canvasRef"
-      class="h-[224px] w-[224px]"
+      class="block"
+      :style="{ width: `${LOGICAL_SIZE}px`, height: `${LOGICAL_SIZE}px` }"
       aria-hidden="true"
     />
 
-    <!-- Centered Minimalist Capital Y Core Emblem -->
+    <!-- Centered Metallic Silver-Ice Capital Y Core Emblem -->
     <div
       :class="[
         'pointer-events-none absolute inset-0 flex items-center justify-center transition-transform duration-500 ease-out',
-        hovered || active ? 'scale-[1.05]' : 'scale-100',
+        hovered || active ? 'scale-[1.06]' : 'scale-100',
       ]"
     >
       <svg
-        class="h-11 w-11 text-neutral-900 drop-shadow-[0_0_12px_rgba(24,24,27,0.14)] transition-opacity duration-300 dark:text-neutral-50 dark:drop-shadow-[0_0_16px_rgba(255,255,255,0.28)]"
+        class="h-12 w-12 transition-all duration-300 drop-shadow-[0_0_12px_rgba(56,130,190,0.2)] dark:drop-shadow-[0_0_18px_rgba(186,230,253,0.42)]"
         viewBox="0 0 48 48"
         fill="none"
         aria-label="YuuEv"
       >
+        <defs>
+          <linearGradient id="orbYDark" x1="12" y1="9" x2="36" y2="40" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#ffffff" />
+            <stop offset="48%" stop-color="#e0f2fe" />
+            <stop offset="100%" stop-color="#94a3b8" />
+          </linearGradient>
+          <linearGradient id="orbYLight" x1="12" y1="9" x2="36" y2="40" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#0f172a" />
+            <stop offset="55%" stop-color="#1e293b" />
+            <stop offset="100%" stop-color="#3b6e9c" />
+          </linearGradient>
+        </defs>
         <path
           d="M12.5 10.5L24 25.2L35.5 10.5"
-          stroke="currentColor"
-          stroke-width="2.6"
+          :stroke="themeStore.resolvedTheme === 'dark' ? 'url(#orbYDark)' : 'url(#orbYLight)'"
+          stroke-width="2.75"
           stroke-linecap="round"
           stroke-linejoin="round"
         />
@@ -403,8 +549,8 @@ onUnmounted(() => {
           y1="25.2"
           x2="24"
           y2="38.5"
-          stroke="currentColor"
-          stroke-width="2.6"
+          :stroke="themeStore.resolvedTheme === 'dark' ? 'url(#orbYDark)' : 'url(#orbYLight)'"
+          stroke-width="2.75"
           stroke-linecap="round"
         />
       </svg>

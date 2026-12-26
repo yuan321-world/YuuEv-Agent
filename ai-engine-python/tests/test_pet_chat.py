@@ -49,3 +49,37 @@ async def test_generate_pet_chat_reply_calls_upstream_and_parses_mood():
         out = await generate_pet_chat_reply(client, req, direct_http_client=client)
     assert out.mood == "curtsy"
     assert "晚上好" in out.reply
+
+
+@pytest.mark.asyncio
+async def test_generate_pet_chat_reply_injects_selected_persona():
+    captured: dict = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"reply": "又打算半夜重构？上次那个TODO还没清呢。", "mood": "thinking"}'
+                        }
+                    }
+                ]
+            },
+        )
+
+    req = PetChatRequest(
+        provider_cfg=ProviderConfig(base_url="https://open.bigmodel.cn/api/paas/v4", api_key="sk-test"),
+        model_id="glm-4-flash-250414",
+        message="我今晚准备重构一下前端",
+        persona="roast",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        out = await generate_pet_chat_reply(client, req, direct_http_client=client)
+    assert out.mood == "thinking"
+    sys_msg = captured["body"]["messages"][0]["content"]
+    assert "毒舌吐槽役" in sys_msg

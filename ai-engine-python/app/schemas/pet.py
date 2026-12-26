@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from app.schemas.chat import ProviderConfig
 
 PetMood = Literal["idle", "happy", "shy", "thinking", "eureka", "curtsy", "yawn", "error"]
+PetPersona = Literal["maid", "tsundere", "cute", "roast"]
 
 
 class PetChatMessageInput(BaseModel):
@@ -20,6 +21,7 @@ class PetChatRequest(BaseModel):
     user_nickname: str | None = Field(default=None, max_length=64)
     preference_text: str | None = Field(default=None, max_length=2000)
     current_time_label: str | None = Field(default=None, max_length=64)
+    persona: PetPersona = "maid"
 
 
 class PetChatResponse(BaseModel):

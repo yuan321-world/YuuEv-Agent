@@ -88,6 +88,7 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 | `POST /api/chat/sessions/{id}/compress` | 登录 | 手动触发或强制刷新指定长对话的滚动上下文压缩摘要（可选请求体 `{"focus": "..."}` 指定侧重保留重点），返回最新 `contextSummary` 与覆盖边界 `summaryUntilMsgId` |
 | `GET /api/chat/sessions/{id}/messages` | 登录 | 查询指定会话的历史消息与思考链 |
 | `POST /api/chat/upload` | 登录 | 上传单个文档或图片附件，返回临时文件 ID 供对话引用 |
+| `POST /api/chat/transcribe` (`multipart/form-data`) | **游客/登录** | 离线语音转文字入口（接收浏览器实时采集的 16kHz WAV 或 WebM/Ogg/MP4 音频 ≤10MB，游客按 IP 限 800 次/日且零写库，经 Python 本地 `SenseVoiceSmall int8` 极速识别后返回 `{text, language, durationMs, elapsedMs, engine}`） |
 | `POST /api/chat/stream` (`text/event-stream`) | **游客/登录** | 流式对话主入口（游客按 IP 限 5 轮/日且不入库；支持 `temporary=true` 无痕模式、`reasoningEffort`、`enableWebSearch`、`enableImageGen`（附可选 `imageProviderId`/`imageModelId`/`imageFreeProviderCode`）、`enableBrowserUse`、`browserMaxSteps`(默认 12)、`skillCodes[]`；额外推送 `browser_frame` 实时无头浏览器截屏与操作轨迹帧） |
 | `POST /api/chat/stop/{requestId}` | **游客/登录** | 立即中止正在执行的 SSE 流与下游 Python Agent 请求 |
 
@@ -124,7 +125,7 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 ### 2.7 桌面宠物直聊（`/api/pet`）
 | Method & Path | 权限 | 说明 |
 | :--- | :---: | :--- |
-| `POST /api/pet/chat` | **游客/登录** | 右下角「Yuu 酱」头顶气泡轻量化对话入口（零写库，聊天记录仅存浏览器 `localStorage` 最近 20 条；游客按 IP 限 30 次/日，优先走高速免费 `glm-4-flash-250414` 并回退用户已激活模型；登录态自动注入昵称与偏好；返回 `{reply, mood, modelId}` 以驱动宠物实时情绪动作编排） |
+| `POST /api/pet/chat` | **游客/登录** | 右下角「Yuu 酱」头顶气泡轻量化对话入口（零写库，聊天记录仅存浏览器 `localStorage` 最近 20 条；支持可选性格语气 `persona` ∈ `maid\|tsundere\|cute\|roast`，默认 `maid`；游客按 IP 限 30 次/日，优先走高速免费 `glm-4-flash-250414` 并回退用户已激活模型；登录态自动注入昵称与偏好；返回 `{reply, mood, modelId}` 以驱动宠物实时情绪动作编排） |
 
 ---
 
@@ -142,7 +143,8 @@ data: {"messageId":302,"usage":{"promptTokens":410,"completionTokens":195}}
 | `POST /internal/v1/extensions/mcp/probe` | JSON | 入参：`endpoint_url`, `headers` → 出参：`reachable`, `server_name`, `tools[]`, `error`（强制 `X-Internal-Token` 403 校验） |
 | `POST /internal/v1/memory/extract` | JSON | 入参：`provider_cfg`, `model_id`, `user_message`, `assistant_message`, `existing_memories[]` → 出参：`operations: [{action, category, content, target_id}]`（宁缺毋滥，后台异步提炼长期事实记忆，强制 `X-Internal-Token` 403） |
 | `POST /internal/v1/memory/compress-context` | JSON | 入参：`provider_cfg`, `model_id`, `existing_summary`, `focus_instruction`(可选), `messages[]` → 出参：`summary`, `used_fallback`（将早期对话增量滚动压缩为 ≤ 600 字结构化摘要，保留目标/决策/代码与未完事项，强制 `X-Internal-Token` 403） |
-| `POST /internal/v1/pet/chat` | JSON | 入参：`provider_cfg`, `model_id`, `message`, `history[]`(最多 12 条), `user_nickname`, `preference_text`, `current_time_label` → 出参：`reply`, `mood`(`idle\|happy\|shy\|thinking\|eureka\|curtsy\|yawn\|error`)，强制 `X-Internal-Token` 403 校验 |
+| `POST /internal/v1/pet/chat` | JSON | 入参：`provider_cfg`, `model_id`, `message`, `history[]`(最多 12 条), `persona`(`maid\|tsundere\|cute\|roast`), `user_nickname`, `preference_text`, `current_time_label` → 出参：`reply`, `mood`(`idle\|happy\|shy\|thinking\|eureka\|curtsy\|yawn\|error`)，强制 `X-Internal-Token` 403 校验 |
+| `POST /internal/v1/audio/transcribe` | `multipart/form-data` | 入参：`file`(≤10MB 音频), `language`(默认 `auto`) → 异步 `ffmpeg` 转码 16kHz 单声道并调用本地 `sherpa-onnx` `SenseVoiceSmall int8` 离线转写，出参：`{text, language, duration_ms, elapsed_ms, engine}`，强制 `X-Internal-Token` 403 校验 |
 
 ---
 

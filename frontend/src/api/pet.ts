@@ -10,6 +10,8 @@ export type PetMood =
   | 'yawn'
   | 'error'
 
+export type PetPersona = 'maid' | 'tsundere' | 'cute' | 'roast'
+
 export interface PetChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -21,6 +23,7 @@ export interface PetChatMessage {
 export interface PetChatRequestPayload {
   message: string
   history: Array<{ role: 'user' | 'assistant'; content: string }>
+  persona?: PetPersona
 }
 
 export interface PetChatVO {

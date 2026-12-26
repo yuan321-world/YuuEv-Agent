@@ -59,7 +59,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/health", "/api/auth/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/user/api-providers/defaults").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/user/api-providers/discover-models").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/chat/stream", "/api/chat/stop/**").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/chat/stream", "/api/chat/stop/**", "/api/chat/transcribe").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/pet/chat").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/map/cities", "/api/map/places", "/api/map/places/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/map/places/*/explore", "/api/map/places/*/ask").permitAll()

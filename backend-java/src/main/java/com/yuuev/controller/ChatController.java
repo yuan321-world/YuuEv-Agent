@@ -6,9 +6,11 @@ import com.yuuev.dto.CompressContextRequest;
 import com.yuuev.dto.CreateSessionRequest;
 import com.yuuev.dto.UpdateSessionRequest;
 import com.yuuev.security.AuthUserPrincipal;
+import com.yuuev.service.AudioTranscribeService;
 import com.yuuev.service.ChatSessionService;
 import com.yuuev.service.ChatStreamService;
 import com.yuuev.service.ContextCompressionService;
+import com.yuuev.vo.AudioTranscribeVO;
 import com.yuuev.vo.ChatAttachmentVO;
 import com.yuuev.vo.ChatMessageVO;
 import com.yuuev.vo.ChatSessionVO;
@@ -38,15 +40,18 @@ public class ChatController {
     private final ChatSessionService chatSessionService;
     private final ChatStreamService chatStreamService;
     private final ContextCompressionService contextCompressionService;
+    private final AudioTranscribeService audioTranscribeService;
 
     public ChatController(
             ChatSessionService chatSessionService,
             ChatStreamService chatStreamService,
-            ContextCompressionService contextCompressionService
+            ContextCompressionService contextCompressionService,
+            AudioTranscribeService audioTranscribeService
     ) {
         this.chatSessionService = chatSessionService;
         this.chatStreamService = chatStreamService;
         this.contextCompressionService = contextCompressionService;
+        this.audioTranscribeService = audioTranscribeService;
     }
 
     @GetMapping("/sessions")
@@ -108,6 +113,18 @@ public class ChatController {
             @RequestParam("file") MultipartFile file
     ) {
         return Result.ok(chatSessionService.uploadAttachment(principal.userId(), file));
+    }
+
+    @PostMapping(value = "/transcribe", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Result<AudioTranscribeVO> transcribeAudio(
+            @AuthenticationPrincipal AuthUserPrincipal principal,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "language", required = false, defaultValue = "auto") String language,
+            HttpServletRequest httpRequest
+    ) {
+        Long userId = (principal != null) ? principal.userId() : null;
+        String clientIp = extractClientIp(httpRequest);
+        return Result.ok(audioTranscribeService.transcribe(userId, clientIp, file, language));
     }
 
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

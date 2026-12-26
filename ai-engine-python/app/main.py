@@ -5,6 +5,7 @@ import httpx
 from fastapi import FastAPI
 
 from app.core.config import get_settings
+from app.routers.audio import router as audio_router
 from app.routers.chat import router as chat_router
 from app.routers.extensions import router as extensions_router
 from app.routers.health import router as health_router
@@ -44,6 +45,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.include_router(health_router)
+    app.include_router(audio_router)
     app.include_router(models_router)
     app.include_router(chat_router)
     app.include_router(extensions_router)

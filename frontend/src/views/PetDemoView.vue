@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import YuuCompanionPet from '@/components/pet/YuuCompanionPet.vue'
+import { usePetStore } from '@/stores/pet'
 import {
+  getOutfitById,
+  isOutfitPoseAvailable,
   resolvePoseUrl,
   YUU_ACTION_ORDER,
   YUU_POSES,
@@ -13,6 +16,8 @@ import {
 } from '@/utils/yuuPetCatalog'
 
 const router = useRouter()
+const petStore = usePetStore()
+const activeOutfit = computed(() => getOutfitById(petStore.outfitId))
 
 const petRef = ref<InstanceType<typeof YuuCompanionPet> | null>(null)
 const simulatedState = ref<YuuAiState>('idle')
@@ -99,6 +104,13 @@ const handleActionTriggered = (pose: YuuSpriteKey, label: string): void => {
           @click="petRef?.openPetChat()"
         >
           和 Yuu 酱聊天 (T)
+        </button>
+        <button
+          type="button"
+          class="rounded-full border border-neutral-300 px-2.5 py-0.5 text-[11px] font-medium hover:bg-neutral-100 dark:border-neutral-600 dark:hover:bg-neutral-800"
+          @click="petRef?.openWardrobe()"
+        >
+          换装衣橱 (W)
         </button>
         <button
           type="button"
@@ -200,7 +212,7 @@ const handleActionTriggered = (pose: YuuSpriteKey, label: string): void => {
           @click="handleTriggerPose(tKey)"
         >
           <img
-            :src="resolvePoseUrl(tKey)"
+            :src="resolvePoseUrl(tKey, activeOutfit)"
             :alt="YUU_POSES[tKey].label"
             class="h-24 w-24 object-contain transition-transform duration-200 group-hover:scale-105"
           />
@@ -220,7 +232,7 @@ const handleActionTriggered = (pose: YuuSpriteKey, label: string): void => {
         <h2 class="text-xs font-medium text-neutral-600 dark:text-neutral-300">
           4. 全套 8 组主动作图集（点击任意卡片或右键右下角 Yuu 酱释放）
         </h2>
-        <span class="text-[11px] text-neutral-400">已预留换衣与头饰扩展结构</span>
+        <span class="text-[11px] text-neutral-400">当前着装：{{ activeOutfit.name }}</span>
       </div>
 
       <div class="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -237,7 +249,7 @@ const handleActionTriggered = (pose: YuuSpriteKey, label: string): void => {
           @click="handleTriggerPose(poseKey)"
         >
           <img
-            :src="resolvePoseUrl(poseKey)"
+            :src="resolvePoseUrl(poseKey, activeOutfit)"
             :alt="YUU_POSES[poseKey].label"
             class="h-24 w-24 object-contain transition-transform duration-200 group-hover:scale-105"
           />
@@ -245,7 +257,7 @@ const handleActionTriggered = (pose: YuuSpriteKey, label: string): void => {
             {{ YUU_POSES[poseKey].label }}
           </span>
           <span class="mt-0.5 font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
-            {{ YUU_POSES[poseKey].cardTag }}
+            {{ isOutfitPoseAvailable(poseKey, activeOutfit) ? YUU_POSES[poseKey].cardTag : '待补绘' }}
           </span>
         </button>
       </div>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type CSSProperties } from 'vue'
 import BrowserLiveDrawer from '@/components/chat/BrowserLiveDrawer.vue'
 import CodePreviewDrawer from '@/components/chat/CodePreviewDrawer.vue'
 import ReasoningEffortControl from '@/components/chat/ReasoningEffortControl.vue'
+import VoiceRecorderBar, { type VoiceRecorderState } from '@/components/chat/VoiceRecorderBar.vue'
 import YuuEvOrb from '@/components/chat/YuuEvOrb.vue'
+import ComposerFrostOverlay from '@/components/effects/ComposerFrostOverlay.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore, type UiChatMessage } from '@/stores/chat'
 import { useExtensionStore } from '@/stores/extensions'
@@ -15,36 +17,6 @@ import {
   type RunnableCodeKind,
 } from '@/utils/codePreview'
 import { renderSafeMarkdown } from '@/utils/markdown'
-
-interface SpeechRecognitionAlternativeLike {
-  transcript: string
-}
-
-interface SpeechRecognitionResultLike {
-  readonly isFinal: boolean
-  readonly [index: number]: SpeechRecognitionAlternativeLike | undefined
-}
-
-interface SpeechRecognitionEventLike {
-  readonly resultIndex: number
-  readonly results: {
-    readonly length: number
-    readonly [index: number]: SpeechRecognitionResultLike | undefined
-  }
-}
-
-interface SpeechRecognitionLike {
-  lang: string
-  continuous: boolean
-  interimResults: boolean
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null
-  onerror: (() => void) | null
-  onend: (() => void) | null
-  start: () => void
-  stop: () => void
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike
 
 const authStore = useAuthStore()
 const providerStore = useProviderStore()
@@ -76,11 +48,48 @@ let programmaticScroll = false
 
 const composerFocused = ref(false)
 const typingPulse = ref(0)
+const sendPulse = ref(0)
 
-// Web Speech API state
-const speechSupported = ref(false)
-const speechListening = ref(false)
-let speechRecognition: SpeechRecognitionLike | null = null
+// Offline local SenseVoice live streaming ASR state
+const promptTextareaRef = ref<HTMLTextAreaElement | null>(null)
+const plusBtnRef = ref<HTMLElement | null>(null)
+const modelBtnRef = ref<HTMLElement | null>(null)
+const plusPopoverStyle = ref<CSSProperties>({})
+const modelPopoverStyle = ref<CSSProperties>({})
+const voiceRecorderRef = ref<InstanceType<typeof VoiceRecorderBar> | null>(null)
+
+const syncComposerPopoverPositions = (): void => {
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  if (plusBtnRef.value) {
+    const r = plusBtnRef.value.getBoundingClientRect()
+    plusPopoverStyle.value = {
+      left: `${Math.round(Math.max(12, Math.min(vw - 224 - 12, r.left)))}px`,
+      bottom: `${Math.round(Math.max(12, vh - r.top + 8))}px`,
+    }
+  }
+  if (modelBtnRef.value) {
+    const r = modelBtnRef.value.getBoundingClientRect()
+    modelPopoverStyle.value = {
+      left: `${Math.round(Math.max(12, Math.min(vw - 320 - 12, r.left)))}px`,
+      bottom: `${Math.round(Math.max(12, vh - r.top + 8))}px`,
+    }
+  }
+}
+
+const togglePlusMenu = (): void => {
+  if (!plusMenuOpen.value) {
+    syncComposerPopoverPositions()
+  }
+  plusMenuOpen.value = !plusMenuOpen.value
+  modelPickerOpen.value = false
+}
+const voiceState = ref<VoiceRecorderState>('idle')
+const voiceError = ref<string | null>(null)
+let voiceErrorTimer: number | null = null
+let voiceCommittedBase = ''
+let voiceLiveSegment = ''
+const speechListening = computed(() => voiceState.value !== 'idle')
 
 const isEmptyWelcome = computed(
   () => chatStore.messages.length === 0 && !chatStore.messagesLoading
@@ -466,14 +475,17 @@ const tryHandleSlashInput = async (rawText: string): Promise<boolean> => {
 
 const handleSend = async (): Promise<void> => {
   if (!canSend.value) return
-  if (speechListening.value) {
-    speechRecognition?.stop()
+  if (voiceState.value === 'recording') {
+    void voiceRecorderRef.value?.stopRecording(false)
   }
   const text = promptText.value
+  voiceCommittedBase = ''
+  voiceLiveSegment = ''
   if (chatStore.pendingAttachments.length === 0 && (await tryHandleSlashInput(text))) {
     return
   }
   autoScrollPinned.value = true
+  sendPulse.value += 1
   await chatStore.sendMessage(text, undefined, () => {
     promptText.value = ''
   })
@@ -621,6 +633,11 @@ const handlePromptInput = (): void => {
   typingPulse.value += 1
   slashMenuDismissed.value = false
   slashActiveIndex.value = 0
+  if (voiceState.value !== 'idle') {
+    // Keep manual user edits intact while live mic is open
+    voiceCommittedBase = promptText.value
+    voiceLiveSegment = ''
+  }
   const match = promptText.value.match(/(?:^|\s)@([a-zA-Z0-9_\u4e00-\u9fa5-]*)$/)
   if (match) {
     skillFilterQuery.value = match[1] ?? ''
@@ -760,56 +777,66 @@ const handleEditKeydown = (event: KeyboardEvent, msg: UiChatMessage): void => {
   }
 }
 
-const initSpeechRecognition = (): void => {
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor
-    webkitSpeechRecognition?: SpeechRecognitionCtor
+const joinVoiceText = (base: string, tail: string): string => {
+  const cleanTail = tail.trim()
+  if (!cleanTail) return base
+  if (!base) return cleanTail
+  const needsSpace = /[A-Za-z0-9]$/.test(base) && /^[A-Za-z0-9]/.test(cleanTail)
+  return `${base}${needsSpace ? ' ' : ''}${cleanTail}`
+}
+
+const showVoiceError = (message: string): void => {
+  voiceError.value = message
+  if (voiceErrorTimer !== null) {
+    window.clearTimeout(voiceErrorTimer)
   }
-  const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition
-  if (!Ctor) {
-    speechSupported.value = false
-    return
+  voiceErrorTimer = window.setTimeout(() => {
+    voiceError.value = null
+  }, 5600)
+}
+
+const handleVoiceStateChange = (next: VoiceRecorderState): void => {
+  voiceState.value = next
+  if (next === 'recording') {
+    voiceError.value = null
+    voiceCommittedBase = promptText.value
+    voiceLiveSegment = ''
+    plusMenuOpen.value = false
+    modelPickerOpen.value = false
+    void nextTick(() => {
+      promptTextareaRef.value?.focus()
+    })
+  } else if (next === 'idle') {
+    voiceCommittedBase = promptText.value
+    voiceLiveSegment = ''
   }
-  speechSupported.value = true
-  const rec = new Ctor()
-  rec.lang = 'zh-CN'
-  rec.continuous = false
-  rec.interimResults = false
-  rec.onresult = (event) => {
-    let spoken = ''
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      const res = event.results[i]
-      if (res?.isFinal && res[0]?.transcript) {
-        spoken += res[0].transcript
-      }
-    }
-    if (spoken) {
-      promptText.value = promptText.value
-        ? `${promptText.value}${spoken}`
-        : spoken
-    }
-  }
-  rec.onerror = () => {
-    speechListening.value = false
-  }
-  rec.onend = () => {
-    speechListening.value = false
-  }
-  speechRecognition = rec
+}
+
+const handleVoiceLiveUpdate = (liveText: string): void => {
+  voiceError.value = null
+  voiceLiveSegment = liveText
+  promptText.value = joinVoiceText(voiceCommittedBase, voiceLiveSegment)
+  typingPulse.value += 1
+}
+
+const handleVoiceCommit = (finalText: string): void => {
+  voiceError.value = null
+  voiceCommittedBase = joinVoiceText(voiceCommittedBase, finalText)
+  voiceLiveSegment = ''
+  promptText.value = voiceCommittedBase
+  typingPulse.value += 1
+  void nextTick(() => {
+    promptTextareaRef.value?.focus()
+  })
 }
 
 const toggleSpeechInput = (): void => {
-  if (!speechSupported.value || !speechRecognition) return
-  if (speechListening.value) {
-    speechRecognition.stop()
-    speechListening.value = false
+  if (voiceState.value === 'flushing') return
+  if (voiceState.value === 'recording') {
+    void voiceRecorderRef.value?.stopRecording(true)
   } else {
-    try {
-      speechRecognition.start()
-      speechListening.value = true
-    } catch {
-      speechListening.value = false
-    }
+    voiceError.value = null
+    void voiceRecorderRef.value?.startRecording()
   }
 }
 
@@ -893,10 +920,23 @@ watch(
   }
 )
 
+const handleViewportSync = (): void => {
+  if (plusMenuOpen.value || modelPickerOpen.value) {
+    syncComposerPopoverPositions()
+  }
+}
+
+watch(modelPickerOpen, (isOpen) => {
+  if (isOpen) {
+    syncComposerPopoverPositions()
+  }
+})
+
 onMounted(() => {
-  initSpeechRecognition()
   window.addEventListener('click', closeMenusOnOutsideClick)
   window.addEventListener('keydown', handleGlobalKeydown)
+  window.addEventListener('resize', handleViewportSync)
+  window.addEventListener('scroll', handleViewportSync, true)
   if (chatStore.enableImageGen && authStore.isAuthenticated) {
     void chatStore.loadAvailableImageModels?.()
   }
@@ -915,21 +955,37 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('click', closeMenusOnOutsideClick)
   window.removeEventListener('keydown', handleGlobalKeydown)
+  window.removeEventListener('resize', handleViewportSync)
+  window.removeEventListener('scroll', handleViewportSync, true)
   if (slashNoticeTimer !== null) {
     window.clearTimeout(slashNoticeTimer)
   }
-  if (speechListening.value) {
-    speechRecognition?.stop()
+  if (voiceErrorTimer !== null) {
+    window.clearTimeout(voiceErrorTimer)
   }
 })
 </script>
 
 <template>
   <div class="flex h-full w-full overflow-hidden">
-    <div class="h-full min-w-0 flex-1">
+    <div class="relative h-full min-w-0 flex-1 overflow-hidden">
+      <!-- Starlight Ambient Depth Backdrop (Empty Welcome State Only) -->
+      <div
+        v-if="isEmptyWelcome"
+        class="pointer-events-none absolute inset-0 overflow-hidden select-none"
+        aria-hidden="true"
+      >
+        <!-- Soft Radial Starlight Canopy Glow Centered Behind Y Orb (Never Clips Top Edge) -->
+        <div
+          class="welcome-canopy-glow absolute left-1/2 top-[39%] h-[460px] w-[680px] -translate-x-1/2 -translate-y-1/2 rounded-full"
+        />
+        <!-- Feathered Micro-Dot Architectural Matrix -->
+        <div class="welcome-dot-grid absolute inset-0" />
+      </div>
+
       <div
         :class="[
-          'mx-auto flex h-full max-w-3xl flex-col px-4 sm:px-6',
+          'relative z-10 mx-auto flex h-full max-w-3xl flex-col px-4 sm:px-6',
           isEmptyWelcome ? 'justify-center pb-14 pt-4' : 'pb-6 pt-2',
         ]"
       >
@@ -938,8 +994,15 @@ onUnmounted(() => {
       v-if="isEmptyWelcome"
       class="mb-7 flex flex-col items-center text-center"
     >
-      <YuuEvOrb :active="orbActive" :typing-pulse="typingPulse" />
-      <h1 class="mt-2 text-2xl font-medium tracking-tight text-neutral-900 dark:text-neutral-100 sm:text-[26px]">
+      <div class="relative flex items-center justify-center">
+        <!-- Whisper-Thin Horizontal Starlight Horizon Beam Anchored Dead-Center to Y Orb -->
+        <div
+          class="pointer-events-none absolute left-1/2 top-1/2 h-px w-[520px] max-w-[82vw] -translate-x-1/2 -translate-y-1/2 bg-gradient-to-r from-transparent via-sky-400/22 to-transparent dark:via-sky-300/20"
+          aria-hidden="true"
+        />
+        <YuuEvOrb :active="orbActive" :typing-pulse="typingPulse" />
+      </div>
+      <h1 class="mt-1 bg-gradient-to-b from-neutral-950 via-neutral-800 to-slate-500 bg-clip-text text-2xl font-medium tracking-[0.015em] text-transparent dark:from-white dark:via-neutral-100 dark:to-slate-400 sm:text-[27px]">
         今天想探索哪里，或聊聊什么？
       </h1>
     </div>
@@ -1421,20 +1484,36 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- Minimalist Composer Shell (Supports Ctrl+V Screenshot Paste & File Drop) -->
+    <!-- Minimalist Frosted-Glass Composer Shell (Supports Ctrl+V Screenshot Paste & File Drop) -->
     <div
+      data-snow-ledge="composer"
       :class="[
-        'w-full shrink-0 rounded-3xl border bg-white p-3 transition-all duration-200 dark:bg-surface-elevatedDark',
+        'composer-shell relative w-full shrink-0 rounded-3xl border bg-white/88 p-3 backdrop-blur-xl transition-all duration-300 dark:bg-[#22242a]/85',
         isDragOverComposer
-          ? 'border-neutral-900 ring-2 ring-neutral-900/10 dark:border-neutral-300 dark:ring-white/15'
+          ? 'border-neutral-900 ring-2 ring-neutral-900/10 dark:border-sky-200/60 dark:ring-sky-200/15'
           : composerFocused
-            ? 'border-neutral-300 shadow-[0_8px_30px_rgba(0,0,0,0.07)] dark:border-neutral-600 dark:shadow-[0_10px_36px_rgba(0,0,0,0.38)]'
-            : 'border-neutral-200/90 shadow-sm dark:border-neutral-700/90',
+            ? 'border-slate-400/75 shadow-[0_14px_38px_rgba(15,23,42,0.09),0_0_0_1px_rgba(56,130,190,0.14)] dark:border-sky-200/30 dark:shadow-[0_16px_46px_rgba(0,0,0,0.52),0_0_0_1px_rgba(186,230,253,0.14),0_0_30px_rgba(186,230,253,0.07)]'
+            : 'border-neutral-200/90 shadow-[0_8px_28px_rgba(15,23,42,0.05)] dark:border-white/[0.09] dark:shadow-[0_12px_36px_rgba(0,0,0,0.36)]',
       ]"
       @dragover.prevent="isDragOverComposer = true"
       @dragleave.self="isDragOverComposer = false"
       @drop.prevent="handleComposerDrop"
     >
+      <!-- Dynamic Winter Corner Frost & Hairline Ice Cracks Overlay -->
+      <ComposerFrostOverlay
+        :typing-pulse="typingPulse"
+        :send-pulse="sendPulse"
+      />
+      <!-- Top Specular Metallic Rim Highlight -->
+      <span
+        :class="[
+          'pointer-events-none absolute inset-x-7 top-0 h-px transition-opacity duration-300',
+          composerFocused
+            ? 'bg-gradient-to-r from-transparent via-sky-500/45 to-transparent opacity-100 dark:via-sky-200/55'
+            : 'bg-gradient-to-r from-transparent via-neutral-400/35 to-transparent opacity-80 dark:via-white/25',
+        ]"
+        aria-hidden="true"
+      />
       <!-- Pending Attachments (Image Thumbnails + File Chips) & Mode Chips Bar -->
       <div
         v-if="
@@ -1727,6 +1806,7 @@ onUnmounted(() => {
       </div>
 
       <textarea
+        ref="promptTextareaRef"
         v-model="promptText"
         rows="2"
         placeholder="输入问题，输入 / 调用指令（如 /compact），输入 @ 召唤 Skill，或 Ctrl+V 粘贴截图..."
@@ -1737,6 +1817,35 @@ onUnmounted(() => {
         @keydown="handleTextareaKeydown"
         @paste="handleTextareaPaste"
       />
+
+      <!-- Live Microphone Waveform Recorder Bar (Local Offline SenseVoice Real-Time Streaming ASR) -->
+      <VoiceRecorderBar
+        ref="voiceRecorderRef"
+        @state-change="handleVoiceStateChange"
+        @live-update="handleVoiceLiveUpdate"
+        @commit="handleVoiceCommit"
+        @error="showVoiceError"
+      />
+
+      <!-- Voice Error Hint Banner -->
+      <div
+        v-if="voiceError"
+        data-voice-error
+        class="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-red-200/80 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-600 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-400"
+      >
+        <span class="min-w-0 flex-1">{{ voiceError }}</span>
+        <button
+          type="button"
+          class="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100"
+          title="关闭提示"
+          @click="voiceError = null"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
 
       <input
         ref="fileInputRef"
@@ -1752,10 +1861,11 @@ onUnmounted(() => {
           <!-- + Popover Menu -->
           <div class="relative" data-plus-menu>
             <button
+              ref="plusBtnRef"
               type="button"
               class="inline-flex h-8 w-8 items-center justify-center rounded-full border border-neutral-200 text-neutral-600 transition-colors hover:bg-neutral-100 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-neutral-700"
               title="附件与对话模式"
-              @click="plusMenuOpen = !plusMenuOpen; modelPickerOpen = false"
+              @click="togglePlusMenu"
             >
               <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
                 <line x1="12" y1="5" x2="12" y2="19" />
@@ -1763,10 +1873,13 @@ onUnmounted(() => {
               </svg>
             </button>
 
-            <div
-              v-if="plusMenuOpen"
-              class="absolute bottom-full left-0 z-30 mb-2 w-56 rounded-2xl border border-neutral-200 bg-white p-1.5 shadow-lg dark:border-neutral-700 dark:bg-surface-elevatedDark"
-            >
+            <Teleport to="body">
+              <div
+                v-if="plusMenuOpen"
+                data-plus-menu
+                :style="plusPopoverStyle"
+                class="fixed z-[60] w-56 rounded-2xl border border-neutral-200 bg-white p-1.5 shadow-xl dark:border-neutral-700 dark:bg-surface-elevatedDark"
+              >
               <button
                 type="button"
                 class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
@@ -1852,12 +1965,14 @@ onUnmounted(() => {
                   {{ chatStore.temporaryMode ? '开' : '关' }}
                 </span>
               </button>
-            </div>
+              </div>
+            </Teleport>
           </div>
 
           <!-- Grouped Model Picker Trigger & Popover -->
           <div class="relative" data-model-picker>
             <button
+              ref="modelBtnRef"
               type="button"
               class="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-neutral-200 px-3 py-1 text-xs text-neutral-700 transition-colors hover:bg-neutral-100 dark:border-neutral-600 dark:text-neutral-200 dark:hover:bg-neutral-700"
               @click="handleModelButtonClick"
@@ -1882,10 +1997,14 @@ onUnmounted(() => {
               </svg>
             </button>
 
-            <div
-              v-if="modelPickerOpen"
-              class="absolute bottom-full left-0 z-30 mb-2 w-80 overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-surface-elevatedDark"
-            >
+            <Teleport to="body">
+              <div
+                v-if="modelPickerOpen"
+                data-model-picker
+                data-model-picker-popover
+                :style="modelPopoverStyle"
+                class="fixed z-[60] w-80 overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-700 dark:bg-surface-elevatedDark"
+              >
               <div class="max-h-72 overflow-y-auto">
                 <!-- Personal API Models (Authenticated Only) -->
                 <template v-if="authStore.isAuthenticated && providerStore.chatModels.length > 0">
@@ -2001,7 +2120,8 @@ onUnmounted(() => {
                   <span>{{ authStore.isAuthenticated ? '管理 API 配置与刷新模型' : '登录后解锁更多模型与个人 API' }}</span>
                 </button>
               </div>
-            </div>
+              </div>
+            </Teleport>
           </div>
         </div>
 
@@ -2014,26 +2134,53 @@ onUnmounted(() => {
             @update:model-value="providerStore.setReasoningEffort($event)"
           />
 
-          <!-- Web Speech API Microphone Button -->
+          <!-- Offline Local Live ASR Microphone Button -->
           <button
             type="button"
-            :disabled="!speechSupported"
+            data-voice-trigger
+            :disabled="voiceState === 'flushing'"
             :title="
-              !speechSupported
-                ? '当前浏览器不支持 Web Speech 语音输入'
-                : speechListening
-                  ? '点击停止语音识别'
-                  : '点击语音输入（中文）'
+              voiceState === 'flushing'
+                ? '正在收尾最后一句…'
+                : voiceState === 'recording'
+                  ? '点击关闭麦克风 (Esc)'
+                  : '点击开麦，边说边实时转文字'
             "
             :class="[
-              'inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-40',
-              speechListening
+              'inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors disabled:cursor-wait disabled:opacity-60',
+              voiceState === 'recording'
                 ? 'border-neutral-900 bg-neutral-900 text-white dark:border-white dark:bg-white dark:text-neutral-900'
                 : 'border-neutral-200 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-neutral-700',
             ]"
             @click="toggleSpeechInput"
           >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <svg
+              v-if="voiceState === 'flushing'"
+              class="h-3.5 w-3.5 animate-spin"
+              viewBox="0 0 24 24"
+              fill="none"
+            >
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" />
+              <path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v3a5 5 0 0 0-5 5H4z" />
+            </svg>
+            <svg
+              v-else-if="voiceState === 'recording'"
+              class="h-3.5 w-3.5"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+            >
+              <rect x="6" y="6" width="12" height="12" rx="2.5" />
+            </svg>
+            <svg
+              v-else
+              class="h-4 w-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
               <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
               <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
               <line x1="12" y1="19" x2="12" y2="23" />
@@ -2158,3 +2305,53 @@ onUnmounted(() => {
     />
   </div>
 </template>
+
+<style scoped>
+.welcome-canopy-glow {
+  background: radial-gradient(
+    ellipse 56% 52% at 50% 50%,
+    rgba(125, 211, 252, 0.24) 0%,
+    rgba(199, 210, 254, 0.12) 42%,
+    transparent 70%
+  );
+  animation: welcome-canopy-breathe 9s ease-in-out infinite;
+}
+
+:global(.dark) .welcome-canopy-glow {
+  background: radial-gradient(
+    ellipse 58% 52% at 50% 50%,
+    rgba(56, 189, 248, 0.115) 0%,
+    rgba(129, 140, 248, 0.055) 36%,
+    rgba(30, 41, 59, 0.02) 56%,
+    transparent 70%
+  );
+}
+
+.welcome-dot-grid {
+  background-image: radial-gradient(rgba(15, 23, 42, 0.09) 1px, transparent 1px);
+  background-size: 24px 24px;
+  -webkit-mask-image: radial-gradient(ellipse 52% 46% at 50% 42%, rgba(0, 0, 0, 0.92) 8%, transparent 72%);
+  mask-image: radial-gradient(ellipse 52% 46% at 50% 42%, rgba(0, 0, 0, 0.92) 8%, transparent 72%);
+}
+
+:global(.dark) .welcome-dot-grid {
+  background-image: radial-gradient(rgba(186, 230, 253, 0.15) 1px, transparent 1px);
+}
+
+@keyframes welcome-canopy-breathe {
+  0%, 100% {
+    opacity: 0.84;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.045);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-canopy-glow {
+    animation: none;
+  }
+}
+</style>

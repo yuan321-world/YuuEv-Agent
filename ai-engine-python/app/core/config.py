@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     web_search_provider: str = "auto"
     tavily_api_key: str = ""
     bocha_api_key: str = ""
+    asr_model_dir: str = ""
     http_timeout_seconds: float = 60.0
 
     model_config = SettingsConfigDict(

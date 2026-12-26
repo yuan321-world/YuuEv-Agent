@@ -18,6 +18,9 @@ public class PetChatRequest {
     @Size(max = 24, message = "对话历史最多保留 24 条")
     private List<HistoryItem> history;
 
+    @Size(max = 32, message = "性格人设标识过长")
+    private String persona;
+
     @Data
     public static class HistoryItem {
         @NotBlank(message = "历史消息角色不能为空")

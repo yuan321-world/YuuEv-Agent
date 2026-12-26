@@ -11,9 +11,12 @@ import com.yuuev.vo.McpProbeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
@@ -243,6 +246,66 @@ public class PythonEngineClient {
         }
     }
 
+    public PythonAudioTranscribeResponse transcribeAudio(
+            byte[] audioBytes,
+            String filename,
+            String contentType,
+            String language
+    ) {
+        try {
+            MultipartBodyBuilder builder = new MultipartBodyBuilder();
+            ByteArrayResource fileResource = new ByteArrayResource(audioBytes) {
+                @Override
+                public String getFilename() {
+                    return filename;
+                }
+            };
+            MediaType partMediaType = MediaType.APPLICATION_OCTET_STREAM;
+            try {
+                if (contentType != null && !contentType.isBlank()) {
+                    partMediaType = MediaType.parseMediaType(contentType);
+                }
+            } catch (Exception ignored) {
+                // Keep default octet-stream
+            }
+            builder.part("file", fileResource).contentType(partMediaType);
+            builder.part("language", (language != null && !language.isBlank()) ? language : "auto");
+
+            PythonAudioTranscribeResponse resp = pythonEngineWebClient.post()
+                    .uri("/internal/v1/audio/transcribe")
+                    .contentType(MediaType.MULTIPART_FORM_DATA)
+                    .body(BodyInserters.fromMultipartData(builder.build()))
+                    .retrieve()
+                    .bodyToMono(PythonAudioTranscribeResponse.class)
+                    .timeout(Duration.ofSeconds(35))
+                    .block();
+
+            if (resp == null) {
+                throw new BizException(ErrorCode.UPSTREAM_ERROR, "离线语音识别未返回结果，请重试");
+            }
+            return resp;
+        } catch (WebClientResponseException ex) {
+            log.warn("Python audio transcribe HTTP {}: {}", ex.getStatusCode().value(), ex.getMessage());
+            String message = extractPythonErrorMessage(
+                    ex.getResponseBodyAsString(),
+                    "语音转文字失败，请重新录制后再试"
+            );
+            int status = ex.getStatusCode().value();
+            if (status == 400) {
+                throw new BizException(ErrorCode.BAD_REQUEST, message);
+            }
+            if (status == 403) {
+                throw new BizException(ErrorCode.FORBIDDEN, "内部服务鉴权失败");
+            }
+            throw new BizException(ErrorCode.UPSTREAM_ERROR, message);
+        } catch (BizException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.warn("Python audio transcribe failed: {}", ex.getMessage());
+            throw new BizException(ErrorCode.UPSTREAM_ERROR, "连接语音识别引擎超时或失败，请确认 Python 服务已启动");
+        }
+    }
+
     public PythonPetChatResponse petChat(Map<String, Object> payload) {
         try {
             PythonPetChatResponse resp = pythonEngineWebClient.post()
@@ -397,6 +460,15 @@ public class PythonEngineClient {
     public record PythonPetChatResponse(
             String reply,
             String mood
+    ) {
+    }
+
+    public record PythonAudioTranscribeResponse(
+            String text,
+            String language,
+            @JsonProperty("duration_ms") int durationMs,
+            @JsonProperty("elapsed_ms") int elapsedMs,
+            String engine
     ) {
     }
 }

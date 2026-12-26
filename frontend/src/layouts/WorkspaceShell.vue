@@ -2,11 +2,13 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { ChatSessionVO } from '@/api/chat'
+import GlobalSnowfall from '@/components/effects/GlobalSnowfall.vue'
 import YuuCompanionPet from '@/components/pet/YuuCompanionPet.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { useExtensionStore } from '@/stores/extensions'
 import { usePetStore } from '@/stores/pet'
+import { useSnowStore } from '@/stores/snow'
 import { useThemeStore } from '@/stores/theme'
 import type { YuuAiState } from '@/utils/yuuPetCatalog'
 
@@ -17,6 +19,7 @@ const authStore = useAuthStore()
 const chatStore = useChatStore()
 const extensionStore = useExtensionStore()
 const petStore = usePetStore()
+const snowStore = useSnowStore()
 
 const globalPetAiState = computed<YuuAiState>(() => {
   if (chatStore.streaming) {
@@ -275,6 +278,7 @@ onUnmounted(() => {
           :key="item.name"
           :to="item.path"
           :title="item.label"
+          :data-snow-ledge="route.name === item.name ? 'sidebar-pill' : undefined"
           :class="[
             'flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm transition-colors',
             route.name === item.name
@@ -342,7 +346,11 @@ onUnmounted(() => {
       </nav>
 
       <!-- Session History List -->
-      <div v-if="!sidebarCollapsed" class="mt-2 flex min-h-0 flex-1 flex-col border-t border-neutral-200/70 px-2 pt-2.5 dark:border-neutral-800">
+      <div
+        v-if="!sidebarCollapsed"
+        data-snow-ledge="sidebar-divider"
+        class="mt-2 flex min-h-0 flex-1 flex-col border-t border-neutral-200/70 px-2 pt-2.5 dark:border-neutral-800"
+      >
         <div class="flex items-center justify-between px-1.5">
           <p class="text-[11px] font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
             历史对话
@@ -366,6 +374,7 @@ onUnmounted(() => {
             <input
               :value="chatStore.searchQuery"
               type="text"
+              data-snow-ledge="sidebar-input"
               placeholder="搜索历史对话..."
               class="w-full rounded-lg border border-neutral-200/90 bg-white px-2.5 py-1 text-xs text-neutral-800 placeholder-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700/80 dark:bg-surface-dark dark:text-neutral-100"
               @input="handleSearchInput"
@@ -468,7 +477,10 @@ onUnmounted(() => {
       <div v-else class="flex-1" />
 
       <!-- Sidebar Footer: Unified Account Entry + Sun/Moon Theme Toggle -->
-      <div class="border-t border-neutral-200/80 p-2 dark:border-neutral-800">
+      <div
+        data-snow-ledge="sidebar-divider"
+        class="border-t border-neutral-200/80 p-2 dark:border-neutral-800"
+      >
         <div
           :class="[
             'flex items-center gap-1',
@@ -644,6 +656,31 @@ onUnmounted(() => {
           >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z" />
+            </svg>
+          </button>
+
+          <!-- Global Snowfall Toggle (Bottom-Left Next to Sun/Moon) -->
+          <button
+            type="button"
+            :class="[
+              'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors',
+              snowStore.enabled
+                ? 'bg-sky-500/10 text-sky-600 hover:bg-sky-500/15 dark:bg-sky-300/10 dark:text-sky-300 dark:hover:bg-sky-300/15'
+                : 'text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/80 dark:hover:text-white',
+            ]"
+            :title="snowStore.enabled ? '关闭全局落雪（鼠标可打扫积雪）' : '开启全局星夜落雪'"
+            @click="snowStore.toggleEnabled()"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="2" x2="12" y2="22" />
+              <line x1="3.34" y1="7" x2="20.66" y2="17" />
+              <line x1="20.66" y1="7" x2="3.34" y2="17" />
+              <polyline points="9.5 4.5 12 7 14.5 4.5" />
+              <polyline points="9.5 19.5 12 17 14.5 19.5" />
+              <polyline points="4.5 10 7.7 9.5 6.8 6.5" />
+              <polyline points="19.5 14 16.3 14.5 17.2 17.5" />
+              <polyline points="17.2 6.5 16.3 9.5 19.5 10" />
+              <polyline points="6.8 17.5 7.7 14.5 4.5 14" />
             </svg>
           </button>
 
@@ -899,5 +936,8 @@ onUnmounted(() => {
       allow-hide
       @hide="petStore.setEnabled(false)"
     />
+
+    <!-- Global Falling Snow + Interactive Mouse Sweeping + UI Ledge Accumulation -->
+    <GlobalSnowfall v-if="snowStore.enabled" />
   </div>
 </template>

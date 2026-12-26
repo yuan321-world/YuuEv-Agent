@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, type CSSProperties } from 'vue'
 import type { ReasoningEffort } from '@/types/api'
 
 interface EffortOption {
@@ -56,6 +56,23 @@ const dragging = ref(false)
 const dragPercent = ref<number | null>(null)
 const trackRef = ref<HTMLElement | null>(null)
 const rootRef = ref<HTMLElement | null>(null)
+const popoverRef = ref<HTMLElement | null>(null)
+const popoverStyle = ref<CSSProperties>({})
+
+const syncPopoverPosition = (): void => {
+  const el = rootRef.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const popW = 272
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const left = Math.max(12, Math.min(vw - popW - 12, rect.right - popW))
+  const bottom = Math.max(12, vh - rect.top + 10)
+  popoverStyle.value = {
+    left: `${Math.round(left)}px`,
+    bottom: `${Math.round(bottom)}px`,
+  }
+}
 
 const activeIndex = computed<number>(() => {
   if (props.disabled) return 0
@@ -94,6 +111,9 @@ const tooltipText = computed<string>(() => {
 
 const toggleOpen = (): void => {
   if (props.disabled) return
+  if (!open.value) {
+    syncPopoverPosition()
+  }
   open.value = !open.value
 }
 
@@ -153,17 +173,30 @@ const onKeydown = (event: KeyboardEvent): void => {
 
 const onOutsideClick = (event: MouseEvent): void => {
   const target = event.target as Node | null
-  if (rootRef.value && target && !rootRef.value.contains(target)) {
+  if (!target) return
+  const inRoot = Boolean(rootRef.value?.contains(target))
+  const inPopover = Boolean(popoverRef.value?.contains(target))
+  if (!inRoot && !inPopover) {
     open.value = false
+  }
+}
+
+const onViewportChange = (): void => {
+  if (open.value) {
+    syncPopoverPosition()
   }
 }
 
 onMounted(() => {
   window.addEventListener('click', onOutsideClick)
+  window.addEventListener('resize', onViewportChange)
+  window.addEventListener('scroll', onViewportChange, true)
 })
 
 onUnmounted(() => {
   window.removeEventListener('click', onOutsideClick)
+  window.removeEventListener('resize', onViewportChange)
+  window.removeEventListener('scroll', onViewportChange, true)
 })
 </script>
 
@@ -233,21 +266,25 @@ onUnmounted(() => {
       </svg>
     </button>
 
-    <!-- DeepSeek Harness / Claude Style Effort Slider Popover -->
-    <Transition
-      enter-active-class="transition duration-150 ease-out"
-      enter-from-class="translate-y-1 opacity-0 scale-[0.98]"
-      enter-to-class="translate-y-0 opacity-100 scale-100"
-      leave-active-class="transition duration-100 ease-in"
-      leave-from-class="translate-y-0 opacity-100 scale-100"
-      leave-to-class="translate-y-1 opacity-0 scale-[0.98]"
-    >
-      <div
-        v-if="open && !disabled"
-        class="absolute bottom-full right-0 z-30 mb-2.5 w-[272px] rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-xl dark:border-neutral-700 dark:bg-surface-elevatedDark"
-        role="dialog"
-        aria-label="思考强度设置"
+    <!-- Teleported above GlobalSnowfall (z-[45]) & Pet (z-40) so snow never occludes the slider -->
+    <Teleport to="body">
+      <Transition
+        enter-active-class="transition duration-150 ease-out"
+        enter-from-class="translate-y-1 opacity-0 scale-[0.98]"
+        enter-to-class="translate-y-0 opacity-100 scale-100"
+        leave-active-class="transition duration-100 ease-in"
+        leave-from-class="translate-y-0 opacity-100 scale-100"
+        leave-to-class="translate-y-1 opacity-0 scale-[0.98]"
       >
+        <div
+          v-if="open && !disabled"
+          ref="popoverRef"
+          data-reasoning-popover
+          :style="popoverStyle"
+          class="fixed z-[60] w-[272px] rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-xl dark:border-neutral-700 dark:bg-surface-elevatedDark"
+          role="dialog"
+          aria-label="思考强度设置"
+        >
         <!-- Header -->
         <div class="flex items-center justify-between">
           <span class="text-xs font-medium text-neutral-900 dark:text-neutral-100">
@@ -348,7 +385,8 @@ onUnmounted(() => {
         <p class="mt-2.5 border-t border-neutral-100 pt-2.5 text-[11px] leading-relaxed text-neutral-500 dark:border-neutral-700/80 dark:text-neutral-400">
           {{ activeOption.desc }}
         </p>
-      </div>
-    </Transition>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>

@@ -551,7 +551,11 @@ onMounted(() => {
       </div>
 
       <!-- TAB 1: Built-in Plugins -->
-      <div v-else-if="activeTab === 'PLUGIN'" class="divide-y divide-neutral-200/80 rounded-2xl border border-neutral-200/90 bg-white dark:divide-neutral-800 dark:border-neutral-800 dark:bg-surface-elevatedDark/40">
+      <div
+        v-else-if="activeTab === 'PLUGIN'"
+        data-snow-ledge="card"
+        class="divide-y divide-neutral-200/80 rounded-2xl border border-neutral-200/90 bg-white dark:divide-neutral-800 dark:border-neutral-800 dark:bg-surface-elevatedDark/40"
+      >
         <div
           v-for="plugin in extensionStore.plugins"
           :key="plugin.id"

@@ -1,21 +1,34 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type CSSProperties } from 'vue'
-import { sendPetChat, type PetChatMessage } from '@/api/pet'
+import { sendPetChat, type PetChatMessage, type PetPersona } from '@/api/pet'
 import YuuSparklence from '@/components/pet/YuuSparklence.vue'
+import { usePetStore } from '@/stores/pet'
+import { useSnowStore } from '@/stores/snow'
+import { drawHeadwearBack, drawHeadwearFront } from '@/utils/yuuHeadwearRenderer'
 import {
   buildChoreography,
+  getOutfitById,
+  getPersonaById,
   getTimeGreeting,
+  isOutfitPoseAvailable,
   pickPoseQuote,
+  pickRandomFrom,
+  resolveEffectiveSprite,
   resolveIdleBlinkUrl,
+  resolveOutfitPreloadSprites,
   resolvePoseUrl,
   YUU_ACTION_ORDER,
-  YUU_ALL_SPRITES,
-  YUU_DEFAULT_OUTFIT,
+  YUU_HEADWEARS,
+  YUU_OUTFITS,
+  YUU_PERSONA_LIST,
   YUU_POSES,
   YUU_TRANSITION_ORDER,
   type YuuAiState,
   type YuuBubbleMode,
   type YuuChoreoBeat,
+  type YuuHeadwearId,
+  type YuuOutfitId,
+  type YuuOutfitPreset,
   type YuuPoseKey,
   type YuuSpriteKey,
 } from '@/utils/yuuPetCatalog'
@@ -200,25 +213,26 @@ const TRANSITION_PROFILES: Record<YuuSpriteKey, TransitionProfile> = {
   },
 }
 
-const BOUNCE_QUOTES = [
-  '咚！撞到墙啦——',
-  '呀！又弹回来了！',
-  '哇啊啊要晕车啦——',
-  '呜呜别把人家当弹珠扔啦！',
-]
+const petStore = usePetStore()
+const snowStore = useSnowStore()
 
-const IDLE_MUMBLES: Array<{ pose: YuuSpriteKey; quote: string }> = [
-  { pose: 'curtsy', quote: '提醒一下：写完一段记得喝口水、活动下肩膀哦。' },
-  { pose: 'eureka', quote: '悬停在我身上按 T 可以直接找我聊天，按 Z 让我去补觉。' },
-  { pose: 'happy', quote: '今天也有好好在努力呢，需要我随时右键叫我！' },
-  { pose: 'shy', quote: '偷偷说一句，其实被轻轻戳头的时候心情会变超好…' },
-  { pose: 'stretch', quote: '久坐久了记得伸个大懒腰，灵感会自己跑过来哦。' },
-]
+const activeOutfit = computed<YuuOutfitPreset>(() => getOutfitById(petStore.outfitId))
+const activeHeadwear = computed<YuuHeadwearId>(() => petStore.headwearId)
+const activePersona = computed(() => getPersonaById(petStore.personaId))
 
-const PET_QUICK_PROMPTS = [
-  '夸夸我今天好努力',
-  '给我讲个轻松冷笑话',
-]
+const PERSONA_QUICK_PROMPTS: Record<PetPersona, string[]> = {
+  maid: ['夸夸我今天好努力', '给我讲个轻松冷笑话'],
+  tsundere: ['快夸我两句嘛', '督促我赶紧把任务收尾'],
+  cute: ['给我充一口元气电', '讲个软乎乎的小故事'],
+  roast: ['吐槽一下我今天的状态', '给我来一剂清醒毒鸡汤'],
+}
+const petQuickPrompts = computed(() => PERSONA_QUICK_PROMPTS[petStore.personaId] ?? PERSONA_QUICK_PROMPTS.maid)
+
+// Wardrobe popover state
+type WardrobeTab = 'outfit' | 'headwear' | 'persona'
+const wardrobeOpen = ref(false)
+const wardrobeTab = ref<WardrobeTab>('outfit')
+const wardrobeReaction = ref('')
 
 // Speech bubble / reaction card state
 const bubbleMode = ref<YuuBubbleMode>(props.initialBubbleMode)
@@ -282,9 +296,37 @@ const petChatError = ref<string | null>(null)
 const petChatScrollRef = ref<HTMLDivElement | null>(null)
 const petChatInputRef = ref<HTMLInputElement | null>(null)
 
-// Canvas reference & preloaded image registry
+// Canvas reference & multi-outfit preloaded image registry (`${outfitId}:${spriteKey}`)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const imageCache = new Map<string, HTMLImageElement>()
+
+const preloadOutfitSprites = (outfit: YuuOutfitPreset): void => {
+  for (const key of resolveOutfitPreloadSprites(outfit)) {
+    const cacheKey = `${outfit.id}:${key}`
+    if (!imageCache.has(cacheKey)) {
+      const img = new Image()
+      img.src = resolvePoseUrl(key, outfit)
+      imageCache.set(cacheKey, img)
+    }
+  }
+  if (outfit.hasBlinkSprite) {
+    const blinkCacheKey = `${outfit.id}:idle-blink`
+    if (!imageCache.has(blinkCacheKey)) {
+      const blinkImg = new Image()
+      blinkImg.src = resolveIdleBlinkUrl(outfit)
+      imageCache.set(blinkCacheKey, blinkImg)
+    }
+  }
+}
+
+const getOutfitSpriteImage = (pose: YuuSpriteKey, outfit: YuuOutfitPreset): HTMLImageElement | null => {
+  const effective = resolveEffectiveSprite(pose, outfit)
+  return (
+    imageCache.get(`${outfit.id}:${effective}`) ??
+    imageCache.get(`${outfit.id}:idle`) ??
+    null
+  )
+}
 
 // Sparkle / wall-impact burst particles
 interface MiniSpark {
@@ -371,7 +413,7 @@ let dragMoved = false
 let poseReturnTimer: number | null = null
 
 const currentMeta = computed(() => YUU_POSES[currentPose.value])
-const bubbleCardImageUrl = computed(() => resolvePoseUrl(bubblePose.value, YUU_DEFAULT_OUTFIT))
+const bubbleCardImageUrl = computed(() => resolvePoseUrl(bubblePose.value, activeOutfit.value))
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
@@ -568,7 +610,7 @@ const spawnSparks = (
 }
 
 const showSpeech = (pose: YuuSpriteKey, quote: string, durationMs = 5600): void => {
-  if (bubbleMode.value === 'off' || petChatOpen.value || !quote) return
+  if (bubbleMode.value === 'off' || petChatOpen.value || wardrobeOpen.value || !quote) return
   bubblePose.value = pose
   bubbleTag.value = YUU_POSES[pose].cardTag
   bubbleQuote.value = quote
@@ -610,7 +652,7 @@ const switchPoseSmooth = (
         ? 'heart'
         : 'none')
 
-  const allowBubble = !options?.skipBubble && !petChatOpen.value
+  const allowBubble = !options?.skipBubble && !petChatOpen.value && !wardrobeOpen.value
 
   if (nextPose === currentPose.value && transitionStage === 'none') {
     squashY.vel += profile.peakSquashVel * 0.85
@@ -688,15 +730,19 @@ const triggerAction = (
     fast?: boolean
     skipChoreo?: boolean
     skipBubble?: boolean
+    keepWardrobe?: boolean
   }
 ): void => {
   closeContextMenu()
   minimized.value = false
+  if (!options?.keepWardrobe) {
+    wardrobeOpen.value = false
+  }
   cancelChoreography()
 
-  const quote = options?.quote ?? pickPoseQuote(pose)
+  const quote = options?.quote ?? pickPoseQuote(pose, petStore.personaId)
   const durationMs = options?.durationMs ?? (pose === 'sleep' ? 0 : 6200)
-  const skipBubble = Boolean(options?.skipBubble || petChatOpen.value)
+  const skipBubble = Boolean(options?.skipBubble || petChatOpen.value || wardrobeOpen.value)
   emit('actionTriggered', pose, YUU_POSES[pose].label)
 
   const shouldAutoReturnToIdle =
@@ -713,10 +759,16 @@ const triggerAction = (
     const waitMs = YUU_POSES[pose].isTransition ? 1600 : 4800
     poseReturnTimer = window.setTimeout(() => {
       if (currentPose.value === pose && props.aiState === 'idle' && !isFlying.value && !isDragging.value) {
-        const returnBeats = buildChoreography(pose, 'idle', pickPoseQuote('idle'))
+        const returnBeats = buildChoreography(
+          pose,
+          'idle',
+          pickPoseQuote('idle', petStore.personaId),
+          activeOutfit.value,
+          petStore.personaId
+        )
         playChoreography(returnBeats, {
           finalDurationMs: 3600,
-          skipBubbles: petChatOpen.value || skipBubble,
+          skipBubbles: petChatOpen.value || wardrobeOpen.value || skipBubble,
         })
       }
     }, waitMs)
@@ -732,7 +784,13 @@ const triggerAction = (
     return
   }
 
-  const beats = buildChoreography(currentPose.value, pose, quote)
+  const beats = buildChoreography(
+    currentPose.value,
+    pose,
+    quote,
+    activeOutfit.value,
+    petStore.personaId
+  )
   playChoreography(beats, {
     finalDurationMs: durationMs,
     onComplete: scheduleReturn,
@@ -744,12 +802,13 @@ const toggleSleep = (): void => {
   closeContextMenu()
   if (currentPose.value === 'sleep') {
     triggerAction('idle', {
-      quote: '唔嗯……睡得好香，揉揉眼睛伸个懒腰，我回来啦！',
+      quote: pickPoseQuote('idle', petStore.personaId),
       sticky: true,
       durationMs: 5200,
     })
   } else {
     petChatOpen.value = false
+    wardrobeOpen.value = false
     triggerAction('sleep', { sticky: true, durationMs: 0 })
   }
 }
@@ -757,23 +816,25 @@ const toggleSleep = (): void => {
 const triggerSpontaneousMumble = (): void => {
   closeContextMenu()
   if (currentPose.value === 'sleep') {
-    showSpeech('sleep', '呼……zZz……梦里也在帮你检查 Bug 呢……', 4400)
+    showSpeech('sleep', pickPoseQuote('sleep', petStore.personaId), 4400)
     return
   }
   if (Math.random() < 0.35) {
-    const g = getTimeGreeting()
+    const g = getTimeGreeting(petStore.personaId)
     if (g.pose !== 'sleep') {
       triggerAction(g.pose, { quote: g.quote, durationMs: 5400 })
       return
     }
   }
-  const pick = IDLE_MUMBLES[Math.floor(Math.random() * IDLE_MUMBLES.length)]!
+  const mumbles = activePersona.value.mumbles
+  const pick = mumbles[Math.floor(Math.random() * mumbles.length)]!
   triggerAction(pick.pose, { quote: pick.quote, durationMs: 5600 })
 }
 
 const openPetChat = (): void => {
   closeContextMenu()
   minimized.value = false
+  wardrobeOpen.value = false
   bubbleVisible.value = false
   petChatError.value = null
   petChatOpen.value = true
@@ -797,6 +858,65 @@ const togglePetChat = (): void => {
   } else {
     openPetChat()
   }
+}
+
+const openWardrobe = (tab?: WardrobeTab): void => {
+  closeContextMenu()
+  minimized.value = false
+  petChatOpen.value = false
+  bubbleVisible.value = false
+  if (tab) wardrobeTab.value = tab
+  wardrobeOpen.value = true
+  wardrobeReaction.value = pickPoseQuote('idle', petStore.personaId)
+  if (currentPose.value === 'sleep') {
+    triggerAction('idle', { sticky: true, fast: true, skipBubble: true, keepWardrobe: true })
+  }
+}
+
+const closeWardrobe = (): void => {
+  wardrobeOpen.value = false
+}
+
+const toggleWardrobe = (): void => {
+  if (wardrobeOpen.value) {
+    closeWardrobe()
+  } else {
+    openWardrobe()
+  }
+}
+
+const celebrateWardrobeSwitch = (reactionQuote: string): void => {
+  wardrobeReaction.value = reactionQuote
+  if (currentPose.value === 'sleep') {
+    currentPose.value = 'idle'
+  }
+  spawnSparks('star', 6, 50, 36)
+  jumpY.vel -= 78
+  squashY.vel += 2.35
+  tiltZ.vel += (Math.random() < 0.5 ? -1 : 1) * 14
+  if (!wardrobeOpen.value) {
+    showSpeech(currentPose.value, reactionQuote, 4600)
+  }
+}
+
+const handleSelectOutfit = (id: YuuOutfitId): void => {
+  if (petStore.outfitId === id) return
+  petStore.setOutfit(id)
+  preloadOutfitSprites(getOutfitById(id))
+  celebrateWardrobeSwitch(pickRandomFrom(activePersona.value.outfitChangedQuotes))
+}
+
+const handleSelectHeadwear = (id: YuuHeadwearId): void => {
+  if (petStore.headwearId === id) return
+  petStore.setHeadwear(id)
+  celebrateWardrobeSwitch(pickRandomFrom(activePersona.value.headwearChangedQuotes))
+}
+
+const handleSelectPersona = (id: PetPersona): void => {
+  if (petStore.personaId === id) return
+  petStore.setPersona(id)
+  const nextPersona = getPersonaById(id)
+  celebrateWardrobeSwitch(pickRandomFrom(nextPersona.personaChangedQuotes))
 }
 
 const clearPetChatHistory = (): void => {
@@ -834,6 +954,7 @@ const handleSendPetMessage = async (presetText?: string): Promise<void> => {
     const res = await sendPetChat({
       message: text,
       history: historySnapshot,
+      persona: petStore.personaId,
     })
     const botMsg: PetChatMessage = {
       id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1001,19 +1122,20 @@ const launchThrow = (vx: number, vy: number): void => {
   closeContextMenu()
   minimized.value = false
   petChatOpen.value = false
+  wardrobeOpen.value = false
   cancelChoreography()
 
-  const maxSpeed = 2050
+  const maxSpeed = 1900
   const speed = Math.hypot(vx, vy)
   const scale = speed > maxSpeed ? maxSpeed / speed : 1
   flyVx = vx * scale
   flyVy = vy * scale
-  flyAngularVel = clamp(flyVx * 0.36, -540, 540)
+  flyAngularVel = clamp(flyVx * 0.24, -380, 380)
   bounceCount = 0
   isFlying.value = true
-  windEnergy = 1.6
+  windEnergy = 1.4
 
-  const midAirPose: YuuPoseKey = speed > 1100 ? 'error' : 'shy'
+  const midAirPose: YuuPoseKey = speed > 1150 ? 'error' : 'shy'
   switchPoseSmooth(midAirPose, {
     bubble: { pose: midAirPose, quote: '呀啊啊啊——飞起来啦！', durationMs: 2600 },
     fast: true,
@@ -1034,7 +1156,7 @@ const setBubbleMode = (mode: YuuBubbleMode): void => {
   if (mode === 'off') {
     bubbleVisible.value = false
   } else {
-    showSpeech(currentPose.value, bubbleQuote.value || pickPoseQuote(currentPose.value), 5200)
+    showSpeech(currentPose.value, bubbleQuote.value || pickPoseQuote(currentPose.value, petStore.personaId), 5200)
   }
 }
 
@@ -1064,6 +1186,7 @@ const handleMinimize = (): void => {
   if (minimized.value || petSealingOut.value) return
   closeContextMenu()
   petChatOpen.value = false
+  wardrobeOpen.value = false
   bubbleVisible.value = false
   cancelChoreography()
   clearTransformTimers()
@@ -1101,38 +1224,65 @@ const handleSummonFromSparklence = (): void => {
     saveLayout()
     void nextTick(() => {
       syncCanvasResolution()
-      playChoreography(
-        [
-          {
-            sprite: 'curtsy',
-            holdSec: 0.95,
-            anticipateSec: 0.12,
-            morphSec: 0.24,
-            quote: '光之信号接收完毕——Yuu 酱前来报道！',
-            jumpVel: -105,
-            squashVel: 2.8,
-            spark: 'star',
-          },
-          {
-            sprite: 'happy',
-            holdSec: 1.4,
-            anticipateSec: 0.14,
-            morphSec: 0.26,
-            quote: '变身完成，今天也请多多指教！',
-            jumpVel: -135,
-            squashVel: 3.1,
-            spark: 'star',
-          },
-          {
-            sprite: 'idle',
-            holdSec: 0,
-            anticipateSec: 0.15,
-            morphSec: 0.28,
-            quote: '随时待命，右键点击我可打开菜单哦。',
-          },
-        ],
-        { finalDurationMs: 4200 }
-      )
+      const sq = activePersona.value.summonQuotes
+      if (activeOutfit.value.hasTransitionSprites) {
+        playChoreography(
+          [
+            {
+              sprite: 'curtsy',
+              holdSec: 0.95,
+              anticipateSec: 0.12,
+              morphSec: 0.24,
+              quote: sq.arrive,
+              jumpVel: -105,
+              squashVel: 2.8,
+              spark: 'star',
+            },
+            {
+              sprite: 'happy',
+              holdSec: 1.4,
+              anticipateSec: 0.14,
+              morphSec: 0.26,
+              quote: sq.ready,
+              jumpVel: -135,
+              squashVel: 3.1,
+              spark: 'star',
+            },
+            {
+              sprite: 'idle',
+              holdSec: 0,
+              anticipateSec: 0.15,
+              morphSec: 0.28,
+              quote: sq.idle,
+            },
+          ],
+          { finalDurationMs: 4200 }
+        )
+      } else {
+        const greetPose = resolveEffectiveSprite('happy', activeOutfit.value)
+        playChoreography(
+          [
+            {
+              sprite: greetPose,
+              holdSec: 1.35,
+              anticipateSec: 0.14,
+              morphSec: 0.26,
+              quote: sq.ready,
+              jumpVel: -135,
+              squashVel: 3.1,
+              spark: 'star',
+            },
+            {
+              sprite: 'idle',
+              holdSec: 0,
+              anticipateSec: 0.15,
+              morphSec: 0.28,
+              quote: sq.idle,
+            },
+          ],
+          { finalDurationMs: 4200 }
+        )
+      }
       emit('actionTriggered', 'happy', 'Y 字变身器召唤')
     })
     if (!reducedMotion) {
@@ -1156,6 +1306,7 @@ const handleSummonFromSparklence = (): void => {
 const handleHidePet = (): void => {
   closeContextMenu()
   petChatOpen.value = false
+  wardrobeOpen.value = false
   emit('hide')
 }
 
@@ -1230,17 +1381,17 @@ const handlePointerUp = (): void => {
     }
 
     const launchSpeed = Math.hypot(vx, vy)
-    if (launchSpeed >= 290 && !reducedMotion) {
+    if (launchSpeed >= 400 && !reducedMotion) {
       launchThrow(vx, vy)
     } else {
-      squashY.vel -= 2.8
+      squashY.vel -= 2.2
       saveLayout()
     }
   } else {
-    // Left-click pat / wake up interaction with full human wake-up choreography!
+    // Left-click pat / wake up interaction
     if (currentPose.value === 'sleep') {
       triggerAction('idle', {
-        quote: '唔嗯……被戳醒啦，揉揉眼睛伸个懒腰，有什么事找我吗？',
+        quote: pickPoseQuote('idle', petStore.personaId),
         sticky: true,
         durationMs: 5200,
       })
@@ -1261,7 +1412,7 @@ const handleWheel = (event: WheelEvent): void => {
 const handleContextMenu = (event: MouseEvent): void => {
   event.preventDefault()
   const menuW = 190
-  const menuH = 248
+  const menuH = 286
   const x = clamp(event.clientX, 12, window.innerWidth - menuW - 12)
   const y = clamp(event.clientY, 12, window.innerHeight - menuH - 12)
   activeSubmenu.value = null
@@ -1294,6 +1445,10 @@ const handleWindowKeydown = (event: KeyboardEvent): void => {
       closeContextMenu()
       return
     }
+    if (wardrobeOpen.value) {
+      closeWardrobe()
+      return
+    }
     if (petChatOpen.value) {
       closePetChat()
       return
@@ -1308,6 +1463,9 @@ const handleWindowKeydown = (event: KeyboardEvent): void => {
   if (key === 't') {
     event.preventDefault()
     togglePetChat()
+  } else if (key === 'w') {
+    event.preventDefault()
+    toggleWardrobe()
   } else if (key === 'z') {
     event.preventDefault()
     toggleSleep()
@@ -1350,7 +1508,11 @@ const drawFlutteredPose = (
 
   const isSleep = pose === 'sleep'
   const isStretch = pose === 'stretch'
-  const effectiveWind = reducedMotion || isSleep ? 0 : 1 + Math.min(wind, 1.2) * 0.32
+  // Skip 68-slice cloth wave during fast drag/flight for 100% silky frame times
+  const effectiveWind =
+    reducedMotion || isSleep || isFlying.value || isDragging.value
+      ? 0
+      : 1 + Math.min(wind, 1.2) * 0.32
 
   ctx.save()
   ctx.globalAlpha = alpha
@@ -1435,41 +1597,35 @@ const renderCanvas = (): void => {
   const w = canvas.width
   ctx.clearRect(0, 0, w, w)
 
-  const blinkImg = imageCache.get('idle-blink') ?? null
+  const outfit = activeOutfit.value
+  const headwear = activeHeadwear.value
+  const blinkImg = outfit.hasBlinkSprite ? (imageCache.get(`${outfit.id}:idle-blink`) ?? null) : null
 
-  if (outgoingPose.value && outgoingAlpha > 0.005) {
-    const outImg = imageCache.get(outgoingPose.value)
-    if (outImg) {
-      drawFlutteredPose(
-        ctx,
-        outImg,
-        outgoingPose.value,
-        w,
-        outgoingAlpha,
-        outgoingScaleVal,
-        simTime,
-        windEnergy,
-        outgoingPose.value === 'idle' ? blinkImg : null,
-        outgoingPose.value === 'idle' ? blinkAlpha : 0
-      )
-    }
-  }
-
-  const curImg = imageCache.get(currentPose.value)
-  if (curImg) {
+  const drawCompositePose = (pose: YuuSpriteKey, alpha: number, localScale: number): void => {
+    const img = getOutfitSpriteImage(pose, outfit)
+    if (!img) return
+    const effPose = resolveEffectiveSprite(pose, outfit)
+    drawHeadwearBack(ctx, headwear, effPose, w, alpha, localScale, simTime, windEnergy, outfit.id)
     drawFlutteredPose(
       ctx,
-      curImg,
-      currentPose.value,
+      img,
+      effPose,
       w,
-      incomingAlpha,
-      incomingScaleVal,
+      alpha,
+      localScale,
       simTime,
       windEnergy,
-      currentPose.value === 'idle' ? blinkImg : null,
-      currentPose.value === 'idle' ? blinkAlpha : 0
+      effPose === 'idle' ? blinkImg : null,
+      effPose === 'idle' ? blinkAlpha : 0
     )
+    drawHeadwearFront(ctx, headwear, effPose, w, alpha, localScale, simTime, windEnergy)
   }
+
+  if (outgoingPose.value && outgoingAlpha > 0.005) {
+    drawCompositePose(outgoingPose.value, outgoingAlpha, outgoingScaleVal)
+  }
+
+  drawCompositePose(currentPose.value, incomingAlpha, incomingScaleVal)
 }
 
 const stepBallisticPhysics = (dt: number): void => {
@@ -1479,9 +1635,10 @@ const stepBallisticPhysics = (dt: number): void => {
   const minY = 6
   const maxY = Math.max(minY, window.innerHeight - sz - 6)
 
-  flyVy += 1550 * dt
-  flyVx *= Math.exp(-0.22 * dt)
-  flyVy *= Math.exp(-0.14 * dt)
+  flyVy += 1480 * dt
+  flyVx *= Math.exp(-0.18 * dt)
+  flyVy *= Math.exp(-0.10 * dt)
+  flyAngularVel *= Math.exp(-0.45 * dt)
 
   let nextX = posX.value + flyVx * dt
   let nextY = posY.value + flyVy * dt
@@ -1498,18 +1655,18 @@ const stepBallisticPhysics = (dt: number): void => {
   if (nextX < minX) {
     nextX = minX
     impactStrength = Math.abs(flyVx)
-    flyVx = Math.abs(flyVx) * 0.74
-    flyAngularVel = clamp(flyVy * 0.42, -480, 480)
-    squashY.vel += clamp(impactStrength * 0.007, 1.8, 5.2)
+    flyVx = Math.abs(flyVx) * 0.76
+    flyAngularVel = clamp(flyVy * 0.28, -360, 360)
+    squashY.vel += clamp(impactStrength * 0.006, 1.6, 4.6)
     hitWall = impactStrength > 150
     sparkX = 12
     sparkY = 50
   } else if (nextX > maxX) {
     nextX = maxX
     impactStrength = Math.abs(flyVx)
-    flyVx = -Math.abs(flyVx) * 0.74
-    flyAngularVel = clamp(-flyVy * 0.42, -480, 480)
-    squashY.vel += clamp(impactStrength * 0.007, 1.8, 5.2)
+    flyVx = -Math.abs(flyVx) * 0.76
+    flyAngularVel = clamp(-flyVy * 0.28, -360, 360)
+    squashY.vel += clamp(impactStrength * 0.006, 1.6, 4.6)
     hitWall = impactStrength > 150
     sparkX = 88
     sparkY = 50
@@ -1518,9 +1675,9 @@ const stepBallisticPhysics = (dt: number): void => {
   if (nextY < minY) {
     nextY = minY
     impactStrength = Math.max(impactStrength, Math.abs(flyVy))
-    flyVy = Math.abs(flyVy) * 0.70
-    flyVx *= 0.92
-    squashY.vel -= clamp(Math.abs(flyVy) * 0.007, 1.8, 4.8)
+    flyVy = Math.abs(flyVy) * 0.72
+    flyVx *= 0.94
+    squashY.vel -= clamp(Math.abs(flyVy) * 0.006, 1.6, 4.2)
     hitWall = hitWall || impactStrength > 150
     sparkX = 50
     sparkY = 12
@@ -1528,20 +1685,20 @@ const stepBallisticPhysics = (dt: number): void => {
     nextY = maxY
     const floorHitSpeed = Math.abs(flyVy)
     impactStrength = Math.max(impactStrength, floorHitSpeed)
-    if (floorHitSpeed > 125) {
-      flyVy = -floorHitSpeed * 0.62
-      flyVx *= 0.85
-      flyAngularVel = clamp(flyVx * 0.35, -380, 380)
-      squashY.vel -= clamp(floorHitSpeed * 0.0085, 2.0, 5.8)
-      hitWall = true
+    if (floorHitSpeed > 95) {
+      flyVy = -floorHitSpeed * 0.65
+      flyVx *= 0.87
+      flyAngularVel = clamp(flyVx * 0.26, -320, 320)
+      squashY.vel -= clamp(floorHitSpeed * 0.0075, 1.8, 5.2)
+      hitWall = floorHitSpeed > 150
       sparkX = 50
       sparkY = 88
     } else {
       flyVy = 0
-      flyVx *= Math.exp(-6.5 * dt)
-      flyAngularVel *= Math.exp(-9.0 * dt)
-      tiltZ.v = normalizeAngleDeg(tiltZ.v)
-      stepSpring(tiltZ, 0, 120, 10, dt)
+      flyVx *= Math.exp(-5.8 * dt)
+      flyAngularVel *= Math.exp(-11.0 * dt)
+      tiltZ.v = normalizeAngleDeg(tiltZ.v) * Math.exp(-9.0 * dt)
+      tiltZ.vel = 0
     }
   }
 
@@ -1551,14 +1708,15 @@ const stepBallisticPhysics = (dt: number): void => {
   if (hitWall) {
     bounceCount += 1
     spawnSparks('impact', 6, sparkX, sparkY)
-    const quote = BOUNCE_QUOTES[Math.min(bounceCount - 1, BOUNCE_QUOTES.length - 1)]!
+    const bounceList = activePersona.value.bounceQuotes
+    const quote = bounceList[Math.min(bounceCount - 1, bounceList.length - 1)]!
     showSpeech(bounceCount >= 3 ? 'error' : 'shy', quote, 2200)
     if (bounceCount === 3 && currentPose.value !== 'error') {
       switchPoseSmooth('error', { fast: true })
     }
   }
 
-  if (nextY >= maxY - 1.5 && Math.abs(flyVy) < 10 && Math.abs(flyVx) < 32) {
+  if (nextY >= maxY - 1.5 && Math.abs(flyVy) < 12 && Math.abs(flyVx) < 28 && Math.abs(normalizeAngleDeg(tiltZ.v)) < 12) {
     isFlying.value = false
     flyVx = 0
     flyVy = 0
@@ -1568,20 +1726,29 @@ const stepBallisticPhysics = (dt: number): void => {
 
     if (bounceCount >= 2) {
       triggerAction('error', {
-        quote: `呜呜撞了 ${bounceCount} 下，头好晕，别再扔人家啦…`,
+        quote:
+          petStore.personaId === 'roast'
+            ? `连撞 ${bounceCount} 次墙，你这是在给屏幕做抗冲击测试吗？`
+            : `呜呜撞了 ${bounceCount} 下，头好晕，别再扔人家啦…`,
         durationMs: 3600,
         fast: true,
         skipChoreo: true,
       })
       poseReturnTimer = window.setTimeout(() => {
         if (!isFlying.value && !isDragging.value && props.aiState === 'idle') {
-          const recoveryBeats = buildChoreography('error', 'idle', '呼……终于稳住平衡了。')
+          const recoveryBeats = buildChoreography(
+            'error',
+            'idle',
+            pickPoseQuote('idle', petStore.personaId),
+            activeOutfit.value,
+            petStore.personaId
+          )
           playChoreography(recoveryBeats, { finalDurationMs: 3600 })
         }
       }, 3200)
     } else {
       triggerAction('shy', {
-        quote: '吓了一跳，还好稳稳落地了！',
+        quote: pickPoseQuote('shy', petStore.personaId),
         durationMs: 3000,
         skipChoreo: true,
       })
@@ -1829,12 +1996,14 @@ defineExpose({
   resetToBottomRight,
   openPetChat,
   togglePetChat,
+  openWardrobe,
+  toggleWardrobe,
   toggleSleep,
   triggerTimeGreeting: () => {
-    const g = getTimeGreeting()
+    const g = getTimeGreeting(petStore.personaId)
     if (g.pose === 'sleep') {
       playComboRoutine('bedtime')
-    } else {
+    } else if (activeOutfit.value.hasTransitionSprites) {
       playChoreography(
         [
           {
@@ -1857,9 +2026,19 @@ defineExpose({
         { finalDurationMs: 5600 }
       )
       emit('actionTriggered', g.pose, '时段问候')
+    } else {
+      triggerAction(g.pose, { quote: g.quote, durationMs: 5600 })
+      emit('actionTriggered', g.pose, '时段问候')
     }
   },
 })
+
+watch(
+  () => petStore.outfitId,
+  () => {
+    preloadOutfitSprites(activeOutfit.value)
+  }
+)
 
 watch(
   () => props.aiState,
@@ -1868,19 +2047,42 @@ watch(
   }
 )
 
+watch(
+  () => snowStore.yuuSnowEvent.seq,
+  (seq) => {
+    if (seq === 0) return
+    if (
+      minimized.value ||
+      isFlying.value ||
+      isDragging.value ||
+      petChatOpen.value ||
+      wardrobeOpen.value ||
+      currentPose.value === 'sleep' ||
+      props.aiState !== 'idle'
+    ) {
+      return
+    }
+    const kind = snowStore.yuuSnowEvent.kind
+    if (kind === 'dusted') {
+      const quote = pickRandomFrom(activePersona.value.snowDustedQuotes)
+      triggerAction('shy', { quote, durationMs: 5400, skipChoreo: true })
+    } else if (kind === 'frosted') {
+      const quote = pickRandomFrom(activePersona.value.snowFrostedQuotes)
+      triggerAction('thinking', { quote, durationMs: 5200, skipChoreo: true })
+    } else {
+      const quote = pickRandomFrom(activePersona.value.snowSweptQuotes)
+      const pose: YuuSpriteKey = Math.random() < 0.65 ? 'happy' : 'curtsy'
+      triggerAction(pose, { quote, durationMs: 4800, skipChoreo: true })
+    }
+  }
+)
+
 onMounted(() => {
   reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
   viewportW.value = window.innerWidth
   viewportH.value = window.innerHeight
 
-  for (const key of YUU_ALL_SPRITES) {
-    const img = new Image()
-    img.src = resolvePoseUrl(key, YUU_DEFAULT_OUTFIT)
-    imageCache.set(key, img)
-  }
-  const blinkImg = new Image()
-  blinkImg.src = resolveIdleBlinkUrl(YUU_DEFAULT_OUTFIT)
-  imageCache.set('idle-blink', blinkImg)
+  preloadOutfitSprites(activeOutfit.value)
 
   let restored = false
   try {
@@ -1926,7 +2128,7 @@ onMounted(() => {
   }
 
   syncCanvasResolution()
-  const greeting = getTimeGreeting()
+  const greeting = getTimeGreeting(petStore.personaId)
   currentPose.value = greeting.pose
   if (!minimized.value) {
     showSpeech(greeting.pose, greeting.quote, 4600)
@@ -1966,11 +2168,15 @@ onUnmounted(() => {
       @summon="handleSummonFromSparklence"
     />
 
-    <!-- Floating Transparent Chibi Maid Stage -->
+    <!-- Floating Transparent Chibi Maid Stage (NEVER transition left/top to keep 60fps drag & throw zero-latency!) -->
     <div
       v-else
+      data-yuu-pet-stage
+      :data-yuu-flying="isFlying ? 'true' : 'false'"
+      :data-yuu-dragging="isDragging ? 'true' : 'false'"
+      :data-yuu-sleeping="currentPose === 'sleep' ? 'true' : 'false'"
       :class="[
-        'fixed z-40 select-none transition-all duration-200',
+        'fixed z-40 select-none transition-[transform,opacity,filter] duration-200',
         petSealingOut ? 'scale-50 opacity-0 brightness-150' : 'scale-100 opacity-100',
       ]"
       :style="{
@@ -2000,7 +2206,7 @@ onUnmounted(() => {
         leave-to-class="translate-y-1 opacity-0"
       >
         <div
-          v-if="bubbleVisible && !petChatOpen && bubbleMode === 'card' && bubbleQuote"
+          v-if="bubbleVisible && !petChatOpen && !wardrobeOpen && bubbleMode === 'card' && bubbleQuote"
           class="pointer-events-none absolute -top-2 left-1/2 z-10 w-[216px] -translate-x-1/2 -translate-y-full rounded-2xl border border-neutral-200/90 bg-white/95 p-3 text-center shadow-[0_12px_34px_rgba(0,0,0,0.12)] backdrop-blur-md dark:border-neutral-700/90 dark:bg-surface-elevatedDark/95 dark:shadow-[0_14px_38px_rgba(0,0,0,0.45)]"
         >
           <div class="flex flex-col items-center">
@@ -2023,7 +2229,7 @@ onUnmounted(() => {
         </div>
 
         <div
-          v-else-if="bubbleVisible && !petChatOpen && bubbleMode === 'text' && bubbleQuote"
+          v-else-if="bubbleVisible && !petChatOpen && !wardrobeOpen && bubbleMode === 'text' && bubbleQuote"
           class="pointer-events-none absolute -top-2 left-1/2 z-10 max-w-[236px] -translate-x-1/2 -translate-y-full rounded-2xl border border-neutral-200/90 bg-white/95 px-3 py-1.5 text-center text-xs leading-relaxed text-neutral-800 shadow-lg backdrop-blur-md dark:border-neutral-700 dark:bg-surface-elevatedDark/95 dark:text-neutral-100"
         >
           {{ bubbleQuote }}
@@ -2100,7 +2306,7 @@ onUnmounted(() => {
           filter: motionBlurPx > 0.05 ? `blur(${motionBlurPx.toFixed(2)}px)` : undefined,
           willChange: 'transform',
         }"
-        title="左键摸头/唤醒 · 右键菜单 · 悬停按 T 聊天 / Z 睡觉 · 滚轮缩放"
+        title="左键摸头/唤醒 · 右键菜单 · 悬停按 T 聊天 / W 衣橱 / Z 睡觉 · 滚轮缩放"
         @pointerdown="handlePointerDown"
         @pointermove="handlePointerMoveLocal"
         @pointerup="handlePointerUp"
@@ -2127,14 +2333,19 @@ onUnmounted(() => {
         <div class="flex items-center justify-between gap-2 border-b border-neutral-100 px-3 py-2 dark:border-neutral-700/80">
           <div class="flex min-w-0 items-center gap-2">
             <img
-              :src="resolvePoseUrl(currentPose)"
+              :src="resolvePoseUrl(currentPose, activeOutfit)"
               alt="Yuu 酱"
               class="h-6 w-6 shrink-0 rounded-full bg-neutral-100 object-contain dark:bg-neutral-800"
             />
             <div class="min-w-0">
-              <p class="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
-                Yuu 酱
-              </p>
+              <div class="flex items-center gap-1.5">
+                <p class="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                  Yuu 酱
+                </p>
+                <span class="shrink-0 rounded-full border border-neutral-200 px-1.5 py-0.2 text-[9px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
+                  {{ activePersona.name }}
+                </span>
+              </div>
               <p class="text-[10px] text-neutral-400 dark:text-neutral-500">
                 {{ petChatSending ? '正在思考回复…' : '桌面闲聊 · 随聊随动' }}
               </p>
@@ -2142,6 +2353,14 @@ onUnmounted(() => {
           </div>
 
           <div class="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              class="rounded-md px-1.5 py-0.5 text-[10px] text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+              title="切换服装/头饰/语气"
+              @click="openWardrobe('persona')"
+            >
+              衣橱
+            </button>
             <button
               v-if="petChatMessages.length > 0"
               type="button"
@@ -2175,11 +2394,11 @@ onUnmounted(() => {
             class="flex flex-1 flex-col items-center justify-center gap-2 py-3 text-center"
           >
             <p class="text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-              有什么想聊的随时戳我呀，我会跟着话题做动作哦。
+              当前语气：{{ activePersona.name }} · {{ activePersona.description }}
             </p>
             <div class="flex flex-wrap justify-center gap-1.5">
               <button
-                v-for="qp in PET_QUICK_PROMPTS"
+                v-for="qp in petQuickPrompts"
                 :key="qp"
                 type="button"
                 class="rounded-full border border-neutral-200 px-2.5 py-1 text-[10px] text-neutral-600 transition-colors hover:border-neutral-400 hover:text-neutral-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:text-white"
@@ -2258,7 +2477,205 @@ onUnmounted(() => {
       </div>
     </Transition>
 
-    <!-- Collapsed 6-Row Right-Click Menu (dsh-pet Inspired) -->
+    <!-- Minimalist Floating Wardrobe Popover (Outfit / Headwear / Persona) -->
+    <Transition
+      enter-active-class="transition duration-150 ease-out"
+      enter-from-class="translate-y-1.5 scale-[0.98] opacity-0"
+      enter-to-class="translate-y-0 scale-100 opacity-100"
+      leave-active-class="transition duration-120 ease-in"
+      leave-from-class="opacity-100"
+      leave-to-class="translate-y-1 opacity-0"
+    >
+      <div
+        v-if="wardrobeOpen && !minimized"
+        data-yuu-wardrobe
+        class="fixed z-50 flex flex-col overflow-hidden rounded-2xl border border-neutral-200/95 bg-white/95 shadow-2xl backdrop-blur-md dark:border-neutral-700/95 dark:bg-surface-elevatedDark/95"
+        :style="petChatStyle"
+      >
+        <!-- Header -->
+        <div class="flex items-center justify-between gap-2 border-b border-neutral-100 px-3 py-2 dark:border-neutral-700/80">
+          <div class="min-w-0">
+            <p class="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+              Yuu 酱换装衣橱
+            </p>
+            <p class="truncate text-[10px] text-neutral-400 dark:text-neutral-500">
+              {{ activeOutfit.name }} · {{ activePersona.name }}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-white"
+            title="收起衣橱 (Esc)"
+            @click="closeWardrobe"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- 3-Tab Switcher -->
+        <div class="grid grid-cols-3 gap-1 border-b border-neutral-100 bg-neutral-50/70 p-1.5 dark:border-neutral-700/80 dark:bg-neutral-900/40">
+          <button
+            v-for="tab in ([
+              { key: 'outfit', label: '服装', count: YUU_OUTFITS.length },
+              { key: 'headwear', label: '头饰', count: YUU_HEADWEARS.length },
+              { key: 'persona', label: '语气', count: YUU_PERSONA_LIST.length },
+            ] as const)"
+            :key="tab.key"
+            type="button"
+            :data-wardrobe-tab="tab.key"
+            :class="[
+              'flex items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-medium transition-colors',
+              wardrobeTab === tab.key
+                ? 'bg-neutral-900 text-white shadow-sm dark:bg-white dark:text-neutral-900'
+                : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white',
+            ]"
+            @click="wardrobeTab = tab.key"
+          >
+            <span>{{ tab.label }}</span>
+            <span class="font-mono text-[9px] opacity-70">{{ tab.count }}</span>
+          </button>
+        </div>
+
+        <!-- Tab Body -->
+        <div class="max-h-[252px] overflow-y-auto p-2.5">
+          <!-- Tab 1: Outfits -->
+          <div v-if="wardrobeTab === 'outfit'" class="space-y-1.5">
+            <button
+              v-for="outfit in YUU_OUTFITS"
+              :key="outfit.id"
+              type="button"
+              :data-outfit-id="outfit.id"
+              :class="[
+                'flex w-full items-center gap-2.5 rounded-xl border p-2 text-left transition-all',
+                petStore.outfitId === outfit.id
+                  ? 'border-neutral-900 bg-neutral-900/5 ring-1 ring-neutral-900/15 dark:border-white dark:bg-white/10 dark:ring-white/20'
+                  : 'border-neutral-200/80 hover:border-neutral-400 dark:border-neutral-700/80 dark:hover:border-neutral-500',
+              ]"
+              @click="handleSelectOutfit(outfit.id)"
+            >
+              <img
+                :src="resolvePoseUrl('idle', outfit)"
+                :alt="outfit.name"
+                class="h-12 w-12 shrink-0 rounded-lg bg-neutral-100/80 object-contain p-0.5 dark:bg-neutral-800/80"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5">
+                  <span class="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                    {{ outfit.name }}
+                  </span>
+                  <span class="shrink-0 rounded-full border border-neutral-200 px-1.5 py-0.2 text-[9px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
+                    {{ outfit.tag }}
+                  </span>
+                </div>
+                <p class="mt-0.5 line-clamp-1 text-[10px] text-neutral-500 dark:text-neutral-400">
+                  {{ outfit.description }}
+                </p>
+              </div>
+              <span
+                v-if="petStore.outfitId === outfit.id"
+                class="h-2 w-2 shrink-0 rounded-full bg-neutral-900 dark:bg-white"
+              />
+            </button>
+          </div>
+
+          <!-- Tab 2: Headwear & Hair Accessories -->
+          <div v-else-if="wardrobeTab === 'headwear'" class="grid grid-cols-2 gap-1.5">
+            <button
+              v-for="hw in YUU_HEADWEARS"
+              :key="hw.id"
+              type="button"
+              :data-headwear-id="hw.id"
+              :class="[
+                'flex flex-col rounded-xl border p-2 text-left transition-all',
+                petStore.headwearId === hw.id
+                  ? 'border-neutral-900 bg-neutral-900 text-white dark:border-white dark:bg-white dark:text-neutral-900'
+                  : 'border-neutral-200/80 text-neutral-800 hover:border-neutral-400 dark:border-neutral-700/80 dark:text-neutral-100 dark:hover:border-neutral-500',
+              ]"
+              @click="handleSelectHeadwear(hw.id)"
+            >
+              <div class="flex items-center justify-between gap-1">
+                <span class="truncate text-[11px] font-medium">{{ hw.name }}</span>
+                <span
+                  :class="[
+                    'shrink-0 rounded-full px-1.5 py-0.2 text-[9px]',
+                    petStore.headwearId === hw.id
+                      ? 'bg-white/20 text-white dark:bg-neutral-900/15 dark:text-neutral-900'
+                      : 'bg-neutral-100 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400',
+                  ]"
+                >
+                  {{ hw.tag }}
+                </span>
+              </div>
+              <p
+                :class="[
+                  'mt-1 line-clamp-2 text-[10px] leading-snug',
+                  petStore.headwearId === hw.id
+                    ? 'text-white/75 dark:text-neutral-700'
+                    : 'text-neutral-400 dark:text-neutral-500',
+                ]"
+              >
+                {{
+                  hw.id === 'twintails' && petStore.outfitId === 'academy_sailor'
+                    ? '水手服自带双马尾，佩戴将叠加星夜发饰蝴蝶结'
+                    : hw.description
+                }}
+              </p>
+            </button>
+          </div>
+
+          <!-- Tab 3: Personality Personas -->
+          <div v-else class="space-y-1.5">
+            <button
+              v-for="p in YUU_PERSONA_LIST"
+              :key="p.id"
+              type="button"
+              :data-persona-id="p.id"
+              :class="[
+                'flex w-full flex-col rounded-xl border p-2.5 text-left transition-all',
+                petStore.personaId === p.id
+                  ? 'border-neutral-900 bg-neutral-900/5 ring-1 ring-neutral-900/15 dark:border-white dark:bg-white/10 dark:ring-white/20'
+                  : 'border-neutral-200/80 hover:border-neutral-400 dark:border-neutral-700/80 dark:hover:border-neutral-500',
+              ]"
+              @click="handleSelectPersona(p.id)"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                    {{ p.name }}
+                  </span>
+                  <span class="rounded-full border border-neutral-200 px-1.5 py-0.2 text-[9px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
+                    {{ p.tag }}
+                  </span>
+                </div>
+                <span
+                  v-if="petStore.personaId === p.id"
+                  class="h-2 w-2 shrink-0 rounded-full bg-neutral-900 dark:bg-white"
+                />
+              </div>
+              <p class="mt-0.5 text-[10px] text-neutral-500 dark:text-neutral-400">
+                {{ p.description }}
+              </p>
+              <p class="mt-1 line-clamp-1 font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
+                「{{ p.poseQuotes.idle?.[0] }}」
+              </p>
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Fitting Reaction Line -->
+        <div
+          v-if="wardrobeReaction"
+          class="border-t border-neutral-100 bg-neutral-50/70 px-3 py-1.5 text-[10px] leading-relaxed text-neutral-500 dark:border-neutral-700/80 dark:bg-neutral-900/40 dark:text-neutral-400"
+        >
+          「{{ wardrobeReaction }}」
+        </div>
+      </div>
+    </Transition>
+
+    <!-- Collapsed Right-Click Menu (dsh-pet Inspired) -->
     <div
       v-if="contextMenu"
       data-yuu-menu
@@ -2318,44 +2735,66 @@ onUnmounted(() => {
           ]"
         >
           <p class="mb-1.5 px-1 text-[10px] font-medium text-neutral-400 dark:text-neutral-500">
-            主姿态（自动衔接前摇）
+            {{ activeOutfit.hasTransitionSprites ? '主姿态（自动衔接前摇）' : `${activeOutfit.name} · 已绘姿态` }}
           </p>
           <div class="grid grid-cols-2 gap-1">
             <button
               v-for="poseKey in YUU_ACTION_ORDER"
               :key="poseKey"
               type="button"
+              :disabled="!isOutfitPoseAvailable(poseKey, activeOutfit)"
+              :title="
+                isOutfitPoseAvailable(poseKey, activeOutfit)
+                  ? YUU_POSES[poseKey].label
+                  : '当前服装该动作原画待补绘，切回「银白星夜女仆」可体验全套 12 动作'
+              "
               :class="[
-                'truncate rounded-lg border px-2 py-1.5 text-left text-[11px] transition-colors',
-                currentPose === poseKey
-                  ? 'border-neutral-900 bg-neutral-900 font-medium text-white dark:border-white dark:bg-white dark:text-neutral-900'
-                  : 'border-neutral-200/80 text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700/80 dark:text-neutral-200 dark:hover:bg-neutral-800',
+                'flex items-center justify-between gap-1 truncate rounded-lg border px-2 py-1.5 text-left text-[11px] transition-colors',
+                !isOutfitPoseAvailable(poseKey, activeOutfit)
+                  ? 'cursor-not-allowed border-neutral-200/40 text-neutral-400 opacity-45 dark:border-neutral-800 dark:text-neutral-500'
+                  : currentPose === poseKey
+                    ? 'border-neutral-900 bg-neutral-900 font-medium text-white dark:border-white dark:bg-white dark:text-neutral-900'
+                    : 'border-neutral-200/80 text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700/80 dark:text-neutral-200 dark:hover:bg-neutral-800',
               ]"
               @click="triggerAction(poseKey, { sticky: poseKey === 'sleep' || poseKey === 'idle' })"
             >
-              {{ YUU_POSES[poseKey].label }}
+              <span class="truncate">{{ YUU_POSES[poseKey].label }}</span>
+              <span
+                v-if="!isOutfitPoseAvailable(poseKey, activeOutfit)"
+                class="shrink-0 text-[9px] opacity-80"
+              >
+                待补
+              </span>
             </button>
           </div>
 
-          <p class="mb-1 mt-2 px-1 text-[10px] font-medium text-neutral-400 dark:text-neutral-500">
-            小动作
+          <template v-if="activeOutfit.hasTransitionSprites">
+            <p class="mb-1 mt-2 px-1 text-[10px] font-medium text-neutral-400 dark:text-neutral-500">
+              小动作
+            </p>
+            <div class="grid grid-cols-2 gap-1">
+              <button
+                v-for="tKey in YUU_TRANSITION_ORDER"
+                :key="tKey"
+                type="button"
+                :class="[
+                  'truncate rounded-lg border px-2 py-1 text-left text-[10px] transition-colors',
+                  currentPose === tKey
+                    ? 'border-neutral-900 bg-neutral-900 font-medium text-white dark:border-white dark:bg-white dark:text-neutral-900'
+                    : 'border-neutral-200/60 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700/60 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-white',
+                ]"
+                @click="triggerAction(tKey)"
+              >
+                {{ YUU_POSES[tKey].label }}
+              </button>
+            </div>
+          </template>
+          <p
+            v-else
+            class="mt-2 rounded-lg bg-neutral-100/80 px-2 py-1.5 text-[10px] leading-snug text-neutral-500 dark:bg-neutral-800/70 dark:text-neutral-400"
+          >
+            该服装已精绘 {{ activeOutfit.availableSprites.length }} 组纯手绘姿态；其余动作待补绘，原配女仆支持全套 12 动作。
           </p>
-          <div class="grid grid-cols-2 gap-1">
-            <button
-              v-for="tKey in YUU_TRANSITION_ORDER"
-              :key="tKey"
-              type="button"
-              :class="[
-                'truncate rounded-lg border px-2 py-1 text-left text-[10px] transition-colors',
-                currentPose === tKey
-                  ? 'border-neutral-900 bg-neutral-900 font-medium text-white dark:border-white dark:bg-white dark:text-neutral-900'
-                  : 'border-neutral-200/60 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700/60 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-white',
-              ]"
-              @click="triggerAction(tKey)"
-            >
-              {{ YUU_POSES[tKey].label }}
-            </button>
-          </div>
 
           <button
             type="button"
@@ -2366,6 +2805,24 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
+
+      <!-- Row 2.5: Wardrobe (Outfits / Headwear / Persona) -->
+      <button
+        type="button"
+        data-yuu-open-wardrobe
+        class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-neutral-800 transition-colors hover:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800"
+        @mouseenter="activeSubmenu = null"
+        @click="openWardrobe()"
+      >
+        <span class="flex items-center gap-2">
+          <svg class="h-3.5 w-3.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 4a2 2 0 1 1 2 2c0 1.2-2 1.8-2 3" />
+            <path d="M3.6 16.5L12 10l8.4 6.5A1.5 1.5 0 0 1 19.5 19h-15a1.5 1.5 0 0 1-.9-2.5z" />
+          </svg>
+          <span>换装衣橱</span>
+        </span>
+        <kbd class="font-mono text-[10px] text-neutral-400">W</kbd>
+      </button>
 
       <!-- Row 3: Smart Sleep / Wake Toggle -->
       <button

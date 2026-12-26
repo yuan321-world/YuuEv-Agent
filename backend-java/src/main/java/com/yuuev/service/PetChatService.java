@@ -35,6 +35,9 @@ public class PetChatService {
     private static final Set<String> ALLOWED_MOODS = Set.of(
             "idle", "happy", "shy", "thinking", "eureka", "curtsy", "yawn", "error"
     );
+    private static final Set<String> ALLOWED_PERSONAS = Set.of(
+            "maid", "tsundere", "cute", "roast"
+    );
 
     private final SysUserMapper sysUserMapper;
     private final UserApiProviderService apiProviderService;
@@ -88,6 +91,7 @@ public class PetChatService {
             payload.put("preference_text", preferenceText);
         }
         payload.put("current_time_label", ZonedDateTime.now(CN_ZONE).format(TIME_FMT));
+        payload.put("persona", sanitizePersona(request.getPersona()));
 
         PythonEngineClient.PythonPetChatResponse response = pythonEngineClient.petChat(payload);
         String mood = sanitizeMood(response.mood());
@@ -177,6 +181,14 @@ public class PetChatService {
         }
         String normalized = rawMood.trim().toLowerCase(Locale.ROOT);
         return ALLOWED_MOODS.contains(normalized) ? normalized : "idle";
+    }
+
+    private String sanitizePersona(String rawPersona) {
+        if (!hasText(rawPersona)) {
+            return "maid";
+        }
+        String normalized = rawPersona.trim().toLowerCase(Locale.ROOT);
+        return ALLOWED_PERSONAS.contains(normalized) ? normalized : "maid";
     }
 
     private boolean hasText(String value) {

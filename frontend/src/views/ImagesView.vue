@@ -252,7 +252,10 @@ onUnmounted(() => {
       </div>
 
       <!-- Studio Composer Card -->
-      <section class="rounded-3xl border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-surface-elevatedDark">
+      <section
+        data-snow-ledge="composer"
+        class="rounded-3xl border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-surface-elevatedDark"
+      >
         <textarea
           v-model="promptText"
           rows="3"

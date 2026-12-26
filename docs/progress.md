@@ -116,3 +116,16 @@
     * **资产与动作编排**：原创 12 姿态全彩二次元 Q 版银白星夜女仆（8 主姿态 + `idle-blink` 眨眼帧 + 4 组拟人过渡原画 `yawn`/`stretch`/`eureka`/`curtsy`），精细化 Canvas 呆毛与裙摆微风飘动（无躯干畸变）、多段拟人过渡连招（入睡前揉眼打哈欠 / 起床伸懒腰行礼）及拖拽快甩满屏撞墙弹性物理；
     * **轻量化宠物直聊后端**：新增 Python `POST /internal/v1/pet/chat`（强制 `X-Internal-Token` 403 校验，结构化输出 `{reply, mood}` 与情绪词兜底，`pytest` **52/52** 全通过）与 Java `POST /api/pet/chat`（游客 IP 每日 30 次 Redis 限流、零写库、优先高速免费 `glm-4-flash-250414` 并回退用户激活源、登录态注入昵称与偏好，`mvn package` **70/70** 全通过）；
     * **前端极简折叠菜单、Y 字变身器收起与全局联动**：借鉴 `dsh-pet` 精简交互，将右键菜单收敛为 6 行（`和 Yuu 酱聊天 (T)` / `动作 ▸` 折叠子菜单 / 智能 `去睡觉·叫醒起来 (Z)` / `碎碎念一句` / `设置 ▸` 折叠子菜单 / `收起为 Y 变身器`），新增纯矢量星夜银白风神光棒变身器 `YuuSparklence.vue`（收起时平滑合翼待机并跨刷新记忆状态，悬停微张蓄能，点击展开 Y 字双翼 + 十字星芒 + 同心光波召唤 Yuu 酱提裙登场，无声纯视觉），新增头顶悬浮直聊面板（`localStorage` 保留最近 20 条、按返回 `mood` 自动演绎情绪动作、睡眠/收起/直聊期间互不打扰），正式挂载至 `WorkspaceShell.vue` 全局默认显示在右下角并与主对话 `chatStore` AI 状态实时联动，同时在左下角账户弹出菜单提供「桌面宠物 · Yuu 酱」总开关，`vue-tsc` 与 `vite build` 零报错。
+* **2026-12-26**：
+  * **交互与冬日氛围精修**：
+    * 修复桌面宠物拖拽跟手卡顿与抛掷贴地突兀问题（剥离外层容器对 `left`/`top` 的 CSS 过渡、飞抛态跳过切片飘动、调优抛掷阈值与角速度阻尼）；
+    * 首页空态升级为星夜天幕 + 点阵网格 + 水平地平线 + 金属渐变 `Y` 与双轨微星 + 磨砂顶高光输入栏，并根治高分屏（125%/150% DPR）下 Canvas 矩阵重置导致的偏移问题；
+    * 新增全局星夜落雪交互层 `GlobalSnowfall.vue`（纯雪花撞击积雪无雾化、输入栏/卡片/左侧导航/底部全宽分档限高、精准物理接触鼠标扫雪飞散、Yuu 酱发箍弧线落雪彩蛋与左下角雪花总开关），新增 `ComposerFrostOverlay.vue` 实现对话框四角羽状冰花与白霜颗粒渐进结霜、打字哈气融霜、鼠标局部擦霜复冻及 Yuu 酱四性格结霜彩蛋，并将模型/思考强度/`+` 浮层 `Teleport` 至 `z-[60]` 彻底避免积雪遮挡。
+  * **桌面宠物「Yuu 酱」换装衣橱、双层头饰与四套性格语气**：
+    * **服装与资产**：在原有 13 帧（12 姿态 + 自然眨眼）「银白星夜女仆」基础上，全量补齐「冬日星雪斗篷」（`/pet/yuu-winter/`，完整 13 帧）与「星夜学院制服」（`/pet/yuu-academy/`，原生双马尾完整 13 帧），三套服装共 **39 帧**纯手绘立绘全部经绿幕抠图去溢色与脚底/双眼像素基线对齐，完整支持全套 12 动作与拟人连招；
+    * **双层 Canvas 混搭头饰**：新增 `yuuHeadwearRenderer.ts` 支持 7 款头饰/发型（默认原配 / 丝带高双马尾 / 蕾丝星夜猫耳 / 星夜冰晶皇冠 / 暖冬星夜贝雷帽 / 软萌垂耳兔耳 / 细框圆眼镜），按前/后图层随 60fps 呼吸与晃动贴合渲染、入睡自动隐藏；
+    * **四套性格语气前后端贯通**：扩展 `POST /api/pet/chat` 与 `POST /internal/v1/pet/chat` 支持 `persona ∈ {maid, tsundere, cute, roast}`（温柔女仆 / 傲娇小督军 / 元气软萌系 / 毒舌吐槽役），同步贯通桌面所有本地台词与 AI 实时闲聊，并在右键菜单新增「换装衣橱 (`W`)」三标签悬浮衣橱面板，跨刷新持久化（`pytest` **53/53**、`mvn package` **70/70**、`vue-tsc` + `vite build` 零报错）。
+  * **本地免费离线语音输入重构（`SenseVoiceSmall int8` + 实时声波录音栏）**：
+    * **Python 离线识别核**：引入 `sherpa-onnx` 与阿里开源 `SenseVoiceSmall int8` 量化模型（权重置于 gitignore 的 `storage/models/asr/sense-voice-int8/`），新增 `POST /internal/v1/audio/transcribe`（强制 `X-Internal-Token` 403 校验，异步 `ffmpeg` 内存管道转码 WebM/Ogg/MP4/WAV 至 16kHz 单声道，自带中英文自动标点，`pytest` **58/58** 全通过）；
+    * **Java 音频转写网关**：新增 `AudioTranscribeService`、`AudioTranscribeVO` 与 `POST /api/chat/transcribe`（10MB 限制、音频格式校验、游客 IP 每日 800 分片 Redis 限流、零写库，`mvn package` **74/74** 全通过）；
+    * **Vue 3 极简边说边转声波录音交互**：移除易受外网/代理中断的 `Web Speech API`，新增 `VoiceRecorderBar.vue` 并集成至 `ChatView.vue`，采用 Web Audio 16kHz PCM 实时采集（0.35s 前置缓冲防吞首字、~0.7s 滚动实时上屏、停顿 1.15s 自动断句锁定、持续开麦直至再次点击麦克风/停麦/发消息）+ `AnalyserNode` 60fps 滚动声波条、全场景中文错误提示与首页 `Y` 粒子波动球联动（`vue-tsc` + `vite build` 零报错）。
